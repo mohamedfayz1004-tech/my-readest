@@ -182,3 +182,28 @@ describe('VoiceList favorites', () => {
     expect(favorites.querySelector('[aria-current]')).toBeNull();
   });
 });
+
+describe('VoiceList offline badges', () => {
+  afterEach(cleanup);
+
+  it('labels device and network voices, and stays quiet when unknown', () => {
+    renderList(vi.fn(), {
+      groups: [
+        {
+          id: 'web-speech-api',
+          name: 'Web TTS',
+          engine: 'web-speech',
+          voices: [
+            { id: 'local', name: 'Local', lang: 'en-US', local: true },
+            { id: 'cloud', name: 'Cloud', lang: 'en-US', local: false },
+            { id: 'unknown', name: 'Unknown', lang: 'en-US' },
+          ],
+        },
+      ],
+    });
+
+    expect(screen.getAllByText('Offline')).toHaveLength(1);
+    expect(screen.getAllByText('Online')).toHaveLength(1);
+    expect(screen.getByText('Unknown')).toBeTruthy();
+  });
+});

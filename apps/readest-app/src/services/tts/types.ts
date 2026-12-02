@@ -32,6 +32,12 @@ export type TTSVoice = {
   literalName?: boolean;
   // Shown as a badge and used to filter; absent when the engine does not say.
   gender?: 'female' | 'male';
+  // Whether the voice runs on the device (true) or calls a network service
+  // (false). Absent on engines/platforms that do not report it.
+  local?: boolean;
+  // Android's raw Voice.isNetworkConnectionRequired, mapped to `local` by
+  // NativeTTSClient. Absent elsewhere.
+  networkRequired?: boolean;
 };
 
 export type TTSVoicesGroup = {

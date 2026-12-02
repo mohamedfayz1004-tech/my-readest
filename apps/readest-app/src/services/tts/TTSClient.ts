@@ -6,6 +6,11 @@ export interface TTSMessageEvent {
   code: TTSMessageCode;
   message?: string;
   mark?: string;
+  // Character range of the word being spoken, when the engine reports word
+  // boundaries as offsets into the text it was asked to speak (Android
+  // TextToSpeech onRangeStart). Other engines map their own boundary metadata.
+  wordStart?: number;
+  wordEnd?: number;
 }
 
 // What the active engine can actually do, so the controller and UI degrade
@@ -21,6 +26,9 @@ export interface TTSCapabilities {
   gapControl: boolean;
   // Rate changes apply to in-flight audio without restarting the session.
   liveRateChange: boolean;
+  // The active voice exposes a pitch setting. Speech engines that ignore pitch
+  // omit this, so the player hides the control instead of offering a no-op.
+  pitchControl?: boolean;
   // Consecutive blocks are one continuous recording rather than separate
   // utterances, so the controller must not insert its own pauses between them —
   // the recording already contains the pauses its narrator made.
@@ -58,6 +66,9 @@ export interface TTSClient {
   setPrimaryLang(lang: string): void;
   setRate(rate: number): Promise<void>;
   setPitch(pitch: number): Promise<void>;
+  // Local-only mode: system clients hide voices that require the network and
+  // refuse to select them. Engines without the hook have no such distinction.
+  setLocalOnly?(localOnly: boolean): void;
   setVoice(voice: string): Promise<void>;
   getAllVoices(): Promise<TTSVoice[]>;
   getVoices(lang: string): Promise<TTSVoicesGroup[]>;
@@ -84,7 +95,7 @@ export interface TTSClient {
   // Continuous recordings use this so chapter-scale clips do not snap back to
   // their start when the scrubber moves inside them.
   seekToChunkPosition?(seconds: number): Promise<boolean>;
-  // Apply an initial offset to the next chunk that starts playing. Used when a
-  // chapter-only recording estimates the current page's position in its track.
+  // Start the next recording chunk at an offset within its audio, including
+  // a seek into another clip or an estimated page position in an audiobook.
   setNextChunkPosition?(seconds: number): void;
 }

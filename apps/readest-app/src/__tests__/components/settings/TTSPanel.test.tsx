@@ -279,6 +279,36 @@ describe('TTSPanel inline reading annotations', () => {
   });
 });
 
+describe('TTSPanel local-only voices', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    state.uiLocale = 'en-US';
+    state.viewSettings.ttsLocalOnly = false;
+  });
+
+  afterEach(cleanup);
+
+  it('shows an opt-in switch and persists it as a view setting', async () => {
+    render(<TTSPanel bookKey='book-1' onRegisterReset={vi.fn()} />);
+    const row = screen.getByText('Local Voices Only').closest('label')!;
+    const toggle = row.querySelector('input[type="checkbox"]') as HTMLInputElement;
+
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(saveViewSettings).toHaveBeenCalledWith(
+        {},
+        'book-1',
+        'ttsLocalOnly',
+        true,
+        false,
+        false,
+      ),
+    );
+  });
+});
+
 const encode = (part: object) => Buffer.from(JSON.stringify(part)).toString('base64url');
 const sessionToken = (claims: object) => `${encode({ alg: 'none' })}.${encode(claims)}.sig`;
 

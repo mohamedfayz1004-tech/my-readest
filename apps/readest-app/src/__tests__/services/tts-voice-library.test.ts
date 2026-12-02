@@ -4,6 +4,7 @@ import type { AppService } from '@/types/system';
 
 const nativeClient = vi.hoisted(() => ({
   initialized: false,
+  setLocalOnly: vi.fn(),
   init: vi.fn(async () => {
     nativeClient.initialized = true;
     return true;
@@ -15,6 +16,21 @@ const nativeClient = vi.hoisted(() => ({
       name: 'System TTS',
       engine: 'native-tts',
       voices: [{ id: 'espeak-de', name: 'German', lang: 'de' }],
+    },
+  ]),
+}));
+
+const webClient = vi.hoisted(() => ({
+  voices: [] as Array<{ id: string; name: string; lang: string; local?: boolean }>,
+  init: vi.fn(async () => true),
+  setLocalOnly: vi.fn(),
+  getAllVoices: vi.fn(async () => webClient.voices),
+  getVoices: vi.fn(async (lang: string) => [
+    {
+      id: 'web-speech-api',
+      name: 'Web TTS',
+      engine: 'web-speech',
+      voices: webClient.voices.filter((voice) => voice.lang.split('-')[0] === lang.split('-')[0]),
     },
   ]),
 }));
@@ -45,24 +61,27 @@ vi.mock('@/services/tts/providers/openaiCompatible', () => ({
 }));
 vi.mock('@/services/tts/WebSpeechClient', () => ({
   WebSpeechClient: class {
-    init = async () => true;
-    getAllVoices = async () => [];
-    getVoices = async () => [];
+    init = webClient.init;
+    setLocalOnly = webClient.setLocalOnly;
+    getAllVoices = webClient.getAllVoices;
+    getVoices = webClient.getVoices;
   },
 }));
 
 import { loadVoiceLibrary } from '@/services/tts/voiceLibrary';
 
-const load = (platform: Partial<AppService>) =>
+const load = (platform: Partial<AppService>, localOnly = false) =>
   loadVoiceLibrary({
     appService: platform as AppService,
     customServices: () => [],
     customAllowed: false,
+    localOnly,
   });
 
 describe('loadVoiceLibrary', () => {
   beforeEach(() => {
     nativeClient.initialized = false;
+    webClient.voices = [];
     vi.clearAllMocks();
   });
 
@@ -81,5 +100,35 @@ describe('loadVoiceLibrary', () => {
     expect(nativeClient.init).not.toHaveBeenCalled();
     expect(library.languages).toEqual([]);
     expect(await library.getVoices('de')).toEqual([]);
+  });
+
+  test('normal mode keeps network voices and leaves local-only off', async () => {
+    webClient.voices = [
+      { id: 'local-en', name: 'Local', lang: 'en-US', local: true },
+      { id: 'cloud-en', name: 'Cloud', lang: 'en-US', local: false },
+    ];
+    const library = await load({ isLinuxApp: true });
+
+    expect(webClient.setLocalOnly).toHaveBeenCalledWith(false);
+    const webGroup = (await library.getVoices('en')).find(
+      (group) => group.id === 'web-speech-api',
+    )!;
+    expect(webGroup.voices.map((voice) => voice.id)).toEqual(['local-en', 'cloud-en']);
+  });
+
+  test('local-only asks system engines for offline voices and hides the rest', async () => {
+    webClient.voices = [
+      { id: 'local-en', name: 'Local', lang: 'en-US', local: true },
+      { id: 'cloud-en', name: 'Cloud', lang: 'en-US', local: false },
+    ];
+    const library = await load({ isLinuxApp: true }, true);
+
+    expect(webClient.setLocalOnly).toHaveBeenCalledWith(true);
+    expect(nativeClient.setLocalOnly).toHaveBeenCalledWith(true);
+    const webGroup = (await library.getVoices('en')).find(
+      (group) => group.id === 'web-speech-api',
+    )!;
+    expect(webGroup.voices.map((voice) => voice.id)).toEqual(['local-en']);
+    expect(library.languages).toContain('en');
   });
 });

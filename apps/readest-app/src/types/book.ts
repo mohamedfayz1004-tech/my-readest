@@ -461,9 +461,13 @@ export interface ViewConfig {
 
 export interface TTSConfig {
   ttsRate: number;
+  ttsPitch: number;
   ttsSentenceGap: number;
   ttsParagraphGap: number;
   ttsVoice: string;
+  // Hide cloud voices and never initialize a network speech engine. Applies
+  // when Read Aloud starts; the voice picker filters immediately.
+  ttsLocalOnly: boolean;
   // Prefer the book's own recorded narration (EPUB 3 Media Overlays) over
   // synthesized speech. Defaults on, so a read-along book is read by its
   // narrator; picking a synthetic voice while that book is open clears it.

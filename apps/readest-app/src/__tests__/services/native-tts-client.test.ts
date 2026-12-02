@@ -240,4 +240,135 @@ describe('NativeTTSClient voice filtering', () => {
     const groups = await client.getVoices('en');
     expect(groups.flatMap((group) => group.voices)).toHaveLength(4);
   });
+
+  test('surfaces Android networkRequired as local and hides those voices in local-only mode', async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      voices: [
+        { id: 'offline_v', name: 'Offline', lang: 'en-US', networkRequired: false },
+        { id: 'cloud_v', name: 'Cloud', lang: 'en-US', networkRequired: true },
+        { id: 'unknown_v', name: 'Unknown', lang: 'en-US' },
+      ],
+    });
+    const client = new NativeTTSClient();
+
+    expect((await client.getAllVoices()).map((voice) => [voice.id, voice.local])).toEqual([
+      ['offline_v', true],
+      ['cloud_v', false],
+      ['unknown_v', undefined],
+    ]);
+
+    const localClient = new NativeTTSClient();
+    localClient.setLocalOnly(true);
+    expect((await localClient.getAllVoices()).map((voice) => voice.id)).toEqual([
+      'offline_v',
+      'unknown_v',
+    ]);
+  });
+
+  test('never falls back to a network voice when local-only is on', async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      voices: [{ id: 'cloud_v', name: 'Cloud', lang: 'en-US', networkRequired: true }],
+    });
+    const client = new NativeTTSClient();
+    client.setLocalOnly(true);
+
+    expect(await client.getVoiceIdFromLang('en-US')).toBe('');
+    expect((await client.getVoices('en-US')).flatMap((group) => group.voices)).toEqual([]);
+  });
+
+  test('ignores a direct selection of a network voice in local-only mode', async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      voices: [{ id: 'cloud_v', name: 'Cloud', lang: 'en-US', networkRequired: true }],
+    });
+    const client = new NativeTTSClient();
+    client.setLocalOnly(true);
+    await client.getAllVoices();
+    vi.mocked(invoke).mockClear();
+
+    await client.setVoice('cloud_v');
+
+    expect(invoke).not.toHaveBeenCalledWith('plugin:native-tts|set_voice', expect.anything());
+  });
+});
+
+describe('NativeTTSClient pitch', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  test('forwards pitch to the native synthesizer', async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    const client = new NativeTTSClient();
+
+    await client.setPitch(1.25);
+
+    expect(invoke).toHaveBeenLastCalledWith('plugin:native-tts|set_pitch', {
+      payload: { pitch: 1.25 },
+    });
+    expect(client.getCapabilities().pitchControl).toBe(true);
+  });
+});
+
+describe('NativeTTSClient word boundaries', () => {
+  const listener = {
+    plugin: 'native-tts',
+    event: 'tts_events',
+    channelId: 1,
+    unregister: async () => {},
+  } satisfies PluginListener;
+
+  test('maps Android onRangeStart offsets to word highlights', async () => {
+    let onEvent!: (event: TTSMessageEvent & { utteranceId: string }) => void;
+    vi.mocked(addPluginListener).mockReset();
+    vi.mocked(addPluginListener).mockImplementation(async (_plugin, _event, callback) => {
+      onEvent = callback;
+      return listener;
+    });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'plugin:native-tts|init') return { success: true };
+      if (command === 'plugin:native-tts|get_all_voices') {
+        return {
+          voices: [{ id: 'offline_v', name: 'Voice', lang: 'en-US', networkRequired: false }],
+        };
+      }
+      if (command === 'plugin:native-tts|speak') {
+        onEvent({ utteranceId: '1', code: 'boundary', message: 'range', mark: 'pos:0-5' });
+        onEvent({ utteranceId: '1', code: 'boundary', message: 'range', mark: 'pos:6-11' });
+        onEvent({ utteranceId: '1', code: 'end' });
+        return { utteranceId: '1' };
+      }
+      return undefined;
+    });
+    const controller = {
+      dispatchSpeakMark: vi.fn(),
+      prepareSpeakWords: vi.fn(),
+      dispatchSpeakWord: vi.fn(),
+    } as unknown as TTSController;
+    const client = new NativeTTSClient(controller);
+    await client.init();
+
+    const events: TTSMessageEvent[] = [];
+    const abort = new AbortController();
+    for await (const event of client.speakMark(
+      { name: 's1', text: 'Hello world.', language: 'en-US', offset: 0 },
+      false,
+      abort.signal,
+    )) {
+      events.push(event);
+    }
+
+    expect(controller.prepareSpeakWords).toHaveBeenCalledWith(['Hello', 'world.']);
+    expect(events.map((event) => [event.code, event.wordStart])).toEqual([
+      ['boundary', 0],
+      ['boundary', 6],
+      ['end', undefined],
+    ]);
+    expect(controller.dispatchSpeakWord).toHaveBeenNthCalledWith(1, 0);
+    expect(controller.dispatchSpeakWord).toHaveBeenNthCalledWith(2, 1);
+    expect(events.map((event) => event.mark)).toEqual(['s1', 's1', 's1']);
+    expect(events.every((event) => event.wordStart !== undefined || event.code === 'end')).toBe(
+      true,
+    );
+    expect(client.getCapabilities().wordBoundaries).toBe(true);
+  });
 });

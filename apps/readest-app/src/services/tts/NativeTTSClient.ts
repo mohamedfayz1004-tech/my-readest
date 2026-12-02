@@ -8,6 +8,8 @@ import { TTSCapabilities, TTSClient, TTSMessageEvent } from './TTSClient';
 import { TTSGranularity, TTSMark, TTSVoice, TTSVoicesGroup } from './types';
 import { TTSUtils } from './TTSUtils';
 import { TTSController } from './TTSController';
+import { extractSpeechWords, findSpeechWordIndexAt } from './wordHighlight';
+import { mapSpokenOffsetToSource, normalizeTextForSpeech } from '@/utils/arabicText';
 
 type TTSEventPayload = {
   utteranceId: string;
@@ -49,6 +51,16 @@ export class NativeTTSClient implements TTSClient {
   #currentVoiceId = '';
   #rate = 1.0;
   #pitch = 1.0;
+  #localOnly = false;
+  // Android TextToSpeech onRangeStart is the only native source of word
+  // boundaries; iOS/Linux never report them, so the flag stays false there.
+  #wordBoundariesSupported = false;
+
+  #isVoiceAllowed = (voice: TTSVoice) => {
+    // A cloud-backed Android voice sends text to the engine's network service;
+    // voices that do not report the flag stay available.
+    return !this.#localOnly || voice.local !== false;
+  };
 
   #eventListener: PluginListener | null = null;
   // A local engine can finish a short sentence before invoke returns its ID.
@@ -73,15 +85,28 @@ export class NativeTTSClient implements TTSClient {
         'native-tts',
         'tts_events',
         (event) => {
-          const { utteranceId, code, message, mark } = event;
+          const { utteranceId, code, mark } = event;
+
+          // Android reports onRangeStart as mark="pos:start-end". Keep the
+          // offsets on the event: speakMark overwrites mark with the sentence
+          // name before yielding it to the controller. Parse before routing to
+          // the pending set: a fast local engine emits boundaries before
+          // invoke() returns the utterance id.
+          const ttsEvent: TTSEventPayload = { ...event };
+          if (code === 'boundary' && mark?.startsWith('pos:')) {
+            const match = /^pos:(\d+)-(\d+)$/.exec(mark);
+            if (match) {
+              ttsEvent.wordStart = Number(match[1]);
+              ttsEvent.wordEnd = Number(match[2]);
+            }
+          }
 
           const utteranceData = this.#activeUtterances.get(utteranceId);
           if (!utteranceData) {
-            for (const pending of this.#pendingSpeakEvents) pending.push(event);
+            for (const pending of this.#pendingSpeakEvents) pending.push(ttsEvent);
             return;
           }
 
-          const ttsEvent: TTSMessageEvent = { code, message, mark };
           utteranceData.eventQueue.push(ttsEvent);
           if (code === 'end' || code === 'error') {
             utteranceData.finished = true;
@@ -126,6 +151,7 @@ export class NativeTTSClient implements TTSClient {
       return;
     }
     const { language: voiceLang } = mark;
+    const isPreview = !!previewVoice;
     if (previewVoice) {
       await invoke('plugin:native-tts|set_voice', { payload: { voice: previewVoice } });
     } else {
@@ -135,11 +161,19 @@ export class NativeTTSClient implements TTSClient {
       await this.setVoice(voiceId);
     }
     if (signal.aborted) return;
+    // The native engine speaks a normalized (Arabic-safe) copy, so its
+    // onRangeStart offsets are mapped back to the original mark.text tokens the
+    // controller highlights. Previews are not part of the reading session and
+    // must not draw highlights.
+    const { text: spokenText, offsetMap } = normalizeTextForSpeech(mark.text, mark.language);
+    const words = extractSpeechWords(mark.text);
+    let sawWordBoundary = false;
+    if (!isPreview) this.controller?.prepareSpeakWords?.(words.map((word) => word.text));
     const pendingEvents: TTSEventPayload[] = [];
     this.#pendingSpeakEvents.add(pendingEvents);
     try {
       const result = await invoke<{ utteranceId: string }>('plugin:native-tts|speak', {
-        payload: { text: mark.text, preload },
+        payload: { text: spokenText, preload },
       });
 
       const utteranceId = result.utteranceId;
@@ -182,6 +216,18 @@ export class NativeTTSClient implements TTSClient {
           if (utteranceData.eventQueue.length > 0) {
             const event = utteranceData.eventQueue.shift()!;
             event.mark = mark.name;
+            if (!isPreview && event.code === 'boundary' && event.wordStart !== undefined) {
+              const sourceStart = mapSpokenOffsetToSource(event.wordStart, offsetMap);
+              const index = findSpeechWordIndexAt(words, sourceStart);
+              if (index >= 0) {
+                sawWordBoundary = true;
+                this.#wordBoundariesSupported = true;
+                this.controller?.dispatchSpeakWord?.(index);
+              }
+            }
+            if (event.code === 'end' && !sawWordBoundary) {
+              this.#wordBoundariesSupported = false;
+            }
             yield event;
 
             if (event.code === 'end' || event.code === 'error') {
@@ -200,7 +246,21 @@ export class NativeTTSClient implements TTSClient {
               setTimeout(() => resolve(null), 100),
             );
             const result = await Promise.race([eventPromise, timeoutPromise]);
-            if (result) yield result;
+            if (result) {
+              if (!isPreview && result.code === 'boundary' && result.wordStart !== undefined) {
+                const sourceStart = mapSpokenOffsetToSource(result.wordStart, offsetMap);
+                const index = findSpeechWordIndexAt(words, sourceStart);
+                if (index >= 0) {
+                  sawWordBoundary = true;
+                  this.#wordBoundariesSupported = true;
+                  this.controller?.dispatchSpeakWord?.(index);
+                }
+              }
+              if (result.code === 'end' && !sawWordBoundary) {
+                this.#wordBoundariesSupported = false;
+              }
+              yield result;
+            }
           }
 
           if (signal.aborted) {
@@ -246,7 +306,9 @@ export class NativeTTSClient implements TTSClient {
 
   async getVoiceIdFromLang(lang: string) {
     const preferredVoiceId = TTSUtils.getPreferredVoice(this.name, lang);
-    const preferredVoice = this.#voices.find((v) => v.id === preferredVoiceId);
+    const preferredVoice = this.#voices.find(
+      (v) => v.id === preferredVoiceId && this.#isVoiceAllowed(v),
+    );
     const defaultVoice = preferredVoice
       ? preferredVoice
       : (await this.getVoices(lang))[0]?.voices[0] || null;
@@ -293,24 +355,40 @@ export class NativeTTSClient implements TTSClient {
   }
 
   async setVoice(voice: string) {
+    const target = this.#voices.find((candidate) => candidate.id === voice);
+    if (target && !this.#isVoiceAllowed(target)) return;
+    if (this.#currentVoiceId && this.#currentVoiceId !== voice) {
+      this.#wordBoundariesSupported = false;
+    }
     this.#currentVoiceId = voice;
     await invoke('plugin:native-tts|set_voice', { payload: { voice } });
   }
 
+  setLocalOnly(localOnly: boolean) {
+    this.#localOnly = localOnly;
+  }
+
   async getAllVoices() {
     if (this.#voices.length > 0) {
-      return this.#voices;
+      return this.#localOnly ? this.#voices.filter(this.#isVoiceAllowed) : this.#voices;
     }
     try {
       const result = await invoke<{ voices: TTSVoice[] }>('plugin:native-tts|get_all_voices');
       // Match Web Speech's Apple voice-family exclusions. iOS also exposes
       // novelty and legacy Eloquence voices through the native API.
-      this.#voices = result.voices.filter(
-        (voice) =>
-          !voice.id.startsWith('com.apple.eloquence.') &&
-          !voice.id.startsWith('com.apple.speech.synthesis.voice.'),
-      );
-      return this.#voices;
+      this.#voices = result.voices
+        .filter(
+          (voice) =>
+            !voice.id.startsWith('com.apple.eloquence.') &&
+            !voice.id.startsWith('com.apple.speech.synthesis.voice.'),
+        )
+        .map((voice) => ({
+          ...voice,
+          // Android reports whether the voice needs the network; surface it as
+          // the cross-engine `local` flag the picker and Local-only mode read.
+          local: typeof voice.networkRequired === 'boolean' ? !voice.networkRequired : voice.local,
+        }));
+      return this.#localOnly ? this.#voices.filter(this.#isVoiceAllowed) : this.#voices;
     } catch (error) {
       console.error('Failed to get all voices:', error);
       return [];
@@ -368,8 +446,15 @@ export class NativeTTSClient implements TTSClient {
 
   getCapabilities(): TTSCapabilities {
     // Direct-speak engine: the OS renders the audio, so there is no media
-    // clock, no word boundaries, and no gap or live-rate control.
-    return { wordBoundaries: false, mediaClock: false, gapControl: false, liveRateChange: false };
+    // clock and no gap or live-rate control. Android reports word offsets via
+    // onRangeStart; pitch is a native synthesizer property.
+    return {
+      wordBoundaries: this.#wordBoundariesSupported,
+      mediaClock: false,
+      gapControl: false,
+      liveRateChange: false,
+      pitchControl: true,
+    };
   }
 
   getGranularities(): TTSGranularity[] {

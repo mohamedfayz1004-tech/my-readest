@@ -6,13 +6,53 @@ vi.mock('@/utils/misc', () => ({
 }));
 
 import { WebSpeechClient } from '@/services/tts/WebSpeechClient';
+import type { TTSMessageEvent } from '@/services/tts/TTSClient';
+import type { TTSController } from '@/services/tts/TTSController';
 
-const makeVoice = (name: string, lang: string) =>
+type WordBoundaryHandler = (event: { name: string; charIndex: number; charLength: number }) => void;
+
+// happy-dom has no SpeechSynthesisUtterance; the client only needs the fields
+// it writes and the handlers it assigns.
+class FakeUtterance {
+  text = '';
+  rate = 1;
+  pitch = 1;
+  lang = '';
+  voice: SpeechSynthesisVoice | null = null;
+  onboundary: WordBoundaryHandler | null = null;
+  onend: (() => void) | null = null;
+  onerror: ((event: { error: string }) => void) | null = null;
+}
+
+const installSynth = (
+  voiceList: SpeechSynthesisVoice[],
+  onSpeak: (utterance: FakeUtterance) => void,
+) => {
+  const synth = {
+    getVoices: () => voiceList,
+    cancel: vi.fn(),
+    pause: vi.fn(),
+    resume: vi.fn(),
+    speak: vi.fn((utterance: FakeUtterance) => onSpeak(utterance)),
+  };
+  Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
+  return synth;
+};
+
+const consume = async (client: WebSpeechClient, ssml: string) => {
+  const events: TTSMessageEvent[] = [];
+  for await (const event of client.speak(ssml, new AbortController().signal)) events.push(event);
+  return events;
+};
+
+const ONE_SENTENCE = '<speak xml:lang="en-US"><mark name="s1"/>Hello world.</speak>';
+
+const makeVoice = (name: string, lang: string, localService = true) =>
   ({
     name,
     lang,
     voiceURI: `${lang}.${name}`,
-    localService: true,
+    localService,
     default: false,
   }) as SpeechSynthesisVoice;
 
@@ -66,7 +106,7 @@ describe('WebSpeechClient getVoices', () => {
     expect(en[0]!.voices.map((v) => v.name)).not.toContain('Denise');
   });
 
-  test('does not support word boundaries (sentence highlight only)', () => {
+  test('starts without word boundaries until the voice reports them', () => {
     expect(client.getCapabilities().wordBoundaries).toBe(false);
   });
 });
@@ -177,5 +217,114 @@ describe('WebSpeechClient Android locale voices', () => {
       'English United Kingdom',
     ]);
     expect(await client.getWebSpeechVoiceFromLang('en-US')).toBe(androidVoices[2]);
+  });
+});
+
+const makeController = () =>
+  ({
+    dispatchSpeakMark: vi.fn(),
+    prepareSpeakWords: vi.fn(),
+    dispatchSpeakWord: vi.fn(),
+  }) as unknown as TTSController;
+
+describe('WebSpeechClient word boundaries', () => {
+  beforeEach(() => {
+    Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', {
+      value: FakeUtterance,
+      configurable: true,
+    });
+  });
+
+  test('prepares the sentence words and highlights every spoken word', async () => {
+    installSynth([makeVoice('Aria', 'en-US')], (utterance) => {
+      utterance.onboundary?.({ name: 'word', charIndex: 0, charLength: 5 });
+      utterance.onboundary?.({ name: 'word', charIndex: 6, charLength: 6 });
+      utterance.onend?.();
+    });
+    const controller = makeController();
+    const client = new WebSpeechClient(controller);
+    await client.init();
+
+    const events = await consume(client, ONE_SENTENCE);
+
+    expect(controller.dispatchSpeakMark).toHaveBeenCalled();
+    expect(controller.prepareSpeakWords).toHaveBeenCalledWith(['Hello', 'world.']);
+    expect(controller.dispatchSpeakWord).toHaveBeenNthCalledWith(1, 0);
+    expect(controller.dispatchSpeakWord).toHaveBeenNthCalledWith(2, 1);
+    expect(client.getCapabilities().wordBoundaries).toBe(true);
+    expect(events.some((event) => event.code === 'end')).toBe(true);
+  });
+
+  test('keeps sentence highlighting when the voice reports no boundaries', async () => {
+    installSynth([makeVoice('Aria', 'en-US')], (utterance) => utterance.onend?.());
+    const controller = makeController();
+    const client = new WebSpeechClient(controller);
+    await client.init();
+
+    await consume(client, ONE_SENTENCE);
+
+    expect(controller.prepareSpeakWords).toHaveBeenCalledWith(['Hello', 'world.']);
+    expect(controller.dispatchSpeakWord).not.toHaveBeenCalled();
+    expect(client.getCapabilities().wordBoundaries).toBe(false);
+  });
+
+  test('turns word mode off again when an utterance has no boundaries', async () => {
+    let reportsWords = true;
+    installSynth([makeVoice('Aria', 'en-US')], (utterance) => {
+      if (reportsWords) {
+        utterance.onboundary?.({ name: 'word', charIndex: 0, charLength: 5 });
+      }
+      utterance.onend?.();
+    });
+    const client = new WebSpeechClient(makeController());
+    await client.init();
+
+    await consume(client, ONE_SENTENCE);
+    expect(client.getCapabilities().wordBoundaries).toBe(true);
+
+    reportsWords = false;
+    await consume(client, ONE_SENTENCE);
+    expect(client.getCapabilities().wordBoundaries).toBe(false);
+  });
+
+  test('exposes pitch control and applies it to the next utterance', async () => {
+    const captured: { utterance?: FakeUtterance } = {};
+    installSynth([makeVoice('Aria', 'en-US')], (utterance) => {
+      captured.utterance = utterance;
+      utterance.onend?.();
+    });
+    const client = new WebSpeechClient();
+    await client.init();
+
+    expect(client.getCapabilities().pitchControl).toBe(true);
+    await client.setPitch(1.4);
+    await consume(client, ONE_SENTENCE);
+
+    expect(captured.utterance!.pitch).toBe(1.4);
+  });
+});
+
+describe('WebSpeechClient local-only voices', () => {
+  test('marks offline and online voices for the picker', async () => {
+    installSynth([makeVoice('Aria', 'en-US'), makeVoice('Natural Aria', 'en-US', false)], () => {});
+    const client = new WebSpeechClient();
+    await client.init();
+
+    expect((await client.getAllVoices()).map((voice) => [voice.name, voice.local])).toEqual([
+      ['Aria', true],
+      ['Natural Aria', false],
+    ]);
+  });
+
+  test('hides voices that need the network when local-only is on', async () => {
+    installSynth([makeVoice('Aria', 'en-US'), makeVoice('Natural Aria', 'en-US', false)], () => {});
+    const client = new WebSpeechClient();
+    await client.init();
+    client.setLocalOnly(true);
+
+    expect((await client.getAllVoices()).map((voice) => voice.name)).toEqual(['Aria']);
+    const groups = await client.getVoices('en-US');
+    expect(groups[0]!.voices.map((voice) => voice.name)).toEqual(['Aria']);
+    expect(await client.getVoiceIdFromLang('en-US')).toBe('en-US.Aria');
   });
 });

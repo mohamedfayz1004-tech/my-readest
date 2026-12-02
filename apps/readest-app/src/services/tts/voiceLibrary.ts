@@ -26,10 +26,14 @@ export const loadVoiceLibrary = async ({
   appService,
   customServices,
   customAllowed,
+  localOnly = false,
 }: {
   appService: AppService | null;
   customServices: () => CustomTTSService[];
   customAllowed: boolean;
+  // Hide every network engine and voice: the picker only offers what the
+  // device can speak offline, matching an in-session Local-only start.
+  localOnly?: boolean;
 }): Promise<VoiceLibrary> => {
   const edge = new EdgeSpeechProvider();
   const readest = new ReadestVoiceProvider();
@@ -39,17 +43,19 @@ export const loadVoiceLibrary = async ({
     appService?.isAndroidApp || appService?.isIOSApp || appService?.isLinuxApp
       ? getNativeClient()
       : null;
+  web.setLocalOnly?.(localOnly);
+  native?.setLocalOnly?.(localOnly);
   const [edgeVoices, readestVoices, customVoices] = await Promise.all([
-    edge.getAllVoices(),
-    readest.getAllVoices().catch(() => [] as TTSVoice[]),
-    custom.getAllVoices().catch(() => [] as TTSVoice[]),
+    localOnly ? [] : edge.getAllVoices(),
+    localOnly ? [] : readest.getAllVoices().catch(() => [] as TTSVoice[]),
+    localOnly ? [] : custom.getAllVoices().catch(() => [] as TTSVoice[]),
     web.init(),
     native && !native.initialized ? native.init().catch(() => false) : null,
   ]);
   const systemVoices = [
     ...(await web.getAllVoices()),
     ...(native?.initialized ? await native.getAllVoices() : []),
-  ];
+  ].filter((voice) => !localOnly || voice.local !== false);
   const languages = new Set(
     [...customVoices, ...readestVoices, ...edgeVoices, ...systemVoices]
       .map((voice) => voice.lang.split('-')[0]!.toLowerCase())
@@ -57,13 +63,20 @@ export const loadVoiceLibrary = async ({
   );
   return {
     languages: [...languages],
-    getVoices: async (lang) =>
-      [
-        ...group(custom, CUSTOM_TTS_PROVIDER_ID, customVoices, lang, false),
-        ...group(readest, READEST_TTS_ENGINE, readestVoices, lang, false),
-        ...group(edge, edge.id, edgeVoices, lang, false),
+    getVoices: async (lang) => {
+      const systemGroups = [
         ...(native?.initialized ? await native.getVoices(lang) : []),
         ...(await web.getVoices(lang)),
-      ].filter((voiceGroup) => voiceGroup.voices.length > 0),
+      ].map((voiceGroup) => ({
+        ...voiceGroup,
+        voices: voiceGroup.voices.filter((voice) => !localOnly || voice.local !== false),
+      }));
+      return [
+        ...(localOnly ? [] : group(custom, CUSTOM_TTS_PROVIDER_ID, customVoices, lang, false)),
+        ...(localOnly ? [] : group(readest, READEST_TTS_ENGINE, readestVoices, lang, false)),
+        ...(localOnly ? [] : group(edge, edge.id, edgeVoices, lang, false)),
+        ...systemGroups,
+      ].filter((voiceGroup) => voiceGroup.voices.length > 0);
+    },
   };
 };

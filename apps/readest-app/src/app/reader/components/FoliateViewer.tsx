@@ -14,6 +14,7 @@ import { Insets } from '@/types/misc';
 import { useEnv } from '@/context/EnvContext';
 import { useThemeStore } from '@/store/themeStore';
 import { useReaderStore } from '@/store/readerStore';
+import { getBookProgress, setPagePreview } from '@/store/readerProgressStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useCustomFontStore } from '@/store/customFontStore';
@@ -41,6 +42,9 @@ import {
 import { useBackgroundTexture } from '@/hooks/useBackgroundTexture';
 import { useAutoFocus } from '@/hooks/useAutoFocus';
 import { useTranslation } from '@/hooks/useTranslation';
+import { recognizePDFPage } from '@/services/ocr/OCRService';
+import { TesseractJsProvider } from '@/services/ocr/TesseractJsProvider';
+import { collectTextItems, injectOCRSpans } from '@/services/ocr/textLayer';
 import { useEinkMode } from '@/hooks/useEinkMode';
 import { bookOrbitProgressProvider } from '../hooks/bookOrbitProgressProvider';
 import { grimmoryProgressProvider } from '../hooks/grimmoryProgressProvider';
@@ -186,6 +190,13 @@ const PositionFollowers: React.FC<{
   );
 };
 
+// Foliate rounds a location down, so the book's last page reads total / total.
+const pageInfoAt = ({ current, next, total }: PageInfo, atEnd: boolean): PageInfo => ({
+  current: atEnd && total > 0 ? total - 1 : current,
+  next,
+  total,
+});
+
 const FoliateViewer: React.FC<{
   bookKey: string;
   bookDoc: BookDoc;
@@ -284,6 +295,78 @@ const FoliateViewer: React.FC<{
 
   useUICSS(bookKey);
   useBookCoverAutoSave(bookKey);
+
+  // Optional, default-off offline OCR for scanned PDFs. The hook is registered
+  // on the foliate book; TTS calls it lazily and the pdf.js render hook rebuilds
+  // spans on zoom/resize from the cached PDF-space boxes.
+  useEffect(() => {
+    const book = bookData?.book as {
+      ocrPage?: (sectionIndex: number, doc: Document) => Promise<boolean>;
+      ocrCancel?: () => void;
+      getPDFPage?: (index: number) => Promise<unknown>;
+      primaryLanguage?: string;
+    } | null;
+    if (!book || !bookData?.bookDoc) return;
+    // Default-on: lazy OCR runs only when TTS hits an unusable text layer.
+    // Set `ocrScannedPages: false` to opt out.
+    if ((viewSettings as { ocrScannedPages?: boolean } | undefined)?.ocrScannedPages === false) {
+      return;
+    }
+
+    const provider = new TesseractJsProvider();
+    let current = new AbortController();
+    const expectedScripts: ('arabic' | 'latin')[] = String(
+      (book as { primaryLanguage?: string }).primaryLanguage ?? '',
+    )
+      .toLowerCase()
+      .startsWith('ar')
+      ? ['arabic']
+      : ['latin'];
+
+    book.ocrCancel = () => current.abort();
+    book.ocrPage = async (sectionIndex: number, doc: Document) => {
+      current.abort();
+      current = new AbortController();
+      const signal = current.signal;
+      try {
+        if (!book.getPDFPage) return false;
+        const page = await book.getPDFPage(sectionIndex);
+        if (!page || signal.aborted) return false;
+        const { outcome, pdfBoxes } = await recognizePDFPage({
+          doc: book as never,
+          pageNumber: sectionIndex + 1,
+          textItems: collectTextItems(doc),
+          expectedScripts,
+          provider,
+          signal,
+        });
+        if (signal.aborted) return false;
+        const displayViewport =
+          (doc as { __ocrDisplayViewport?: never }).__ocrDisplayViewport ??
+          (page as { getViewport: (p: { scale: number; rotation: number }) => never }).getViewport({
+            scale: 1,
+            rotation: 0,
+          });
+        const ok = injectOCRSpans(doc, outcome, pdfBoxes, displayViewport);
+        if (ok) {
+          (doc as { __ocrRerender?: (vp: never) => void }).__ocrRerender = (vp) => {
+            injectOCRSpans(doc, outcome, pdfBoxes, vp);
+          };
+        }
+        return ok;
+      } catch (error) {
+        console.warn('[OCR] page skipped:', error);
+        return false;
+      }
+    };
+
+    return () => {
+      current.abort();
+      provider.terminate();
+      book.ocrPage = undefined;
+      book.ocrCancel = undefined;
+    };
+  }, [bookData?.book, bookData?.bookDoc, bookKey, viewSettings]);
 
   // Coalesce setProgress writes within a single animation frame.
   //
@@ -394,10 +477,7 @@ const FoliateViewer: React.FC<{
     pendingRelocateRef.current = null;
     if (!event) return;
     const detail = event.detail;
-    const atEnd = viewRef.current?.renderer.atEnd || false;
-    const { current, next, total } = detail.location as PageInfo;
-    const currentPage = atEnd && total > 0 ? total - 1 : current;
-    const pageInfo = { current: currentPage, next, total };
+    const pageInfo = pageInfoAt(detail.location, viewRef.current?.renderer.atEnd || false);
     setProgress(
       bookKey,
       detail.cfi,
@@ -443,6 +523,39 @@ const FoliateViewer: React.FC<{
     // A CarPlay-only WebView can report "visible" without a phone scene
     // driving animation frames. TTS still needs its reading position.
     relocateTimeoutRef.current = setTimeout(commitRelocate, 100);
+  };
+
+  // A native page turn paints the next or previous page under its cover to
+  // capture it, header and footer included (#8068). Foliate names that page,
+  // then null once the reading position is back on screen.
+  const pagePreviewHandler = (event: Event) => {
+    const detail = (event as CustomEvent).detail;
+    const progress = getBookProgress(bookKey);
+    if (!detail?.location || !progress) {
+      setPagePreview(bookKey, null);
+      return;
+    }
+    const pageinfo = pageInfoAt(detail.location, detail.atEnd);
+    // What setProgress would store for a relocation to that page.
+    setPagePreview(bookKey, {
+      progress: {
+        ...progress,
+        location: detail.cfi,
+        sectionHref: detail.tocItem?.href,
+        sectionLabel: detail.tocItem?.label,
+        pageItem: detail.pageItem,
+        section: detail.section,
+        pageinfo,
+        timeinfo: detail.time,
+        fraction: detail.fraction,
+        index: detail.section.current,
+        range: detail.range,
+        page: pageinfo.current + 1,
+      },
+      page: detail.page,
+      pages: detail.pages,
+      atEnd: detail.atEnd,
+    });
   };
 
   useEffect(() => {
@@ -646,8 +759,10 @@ const FoliateViewer: React.FC<{
         writingDir?.vertical || viewSettings.writingMode.includes('vertical') || false;
       // Fixed-layout books carry no writing mode; their direction may come
       // from the document itself (PDF ViewerPreferences /Direction /R2L). The
-      // UI language is the last resort, for a book that says nothing at all.
-      const documentRtl = writingDir?.rtl || getDirFromUILanguage() === 'rtl' || false;
+      // UI language is the last resort, for a book that says nothing at all:
+      // a book that names its language (an English book) is not paged RTL.
+      const uiRtl = !bookDoc.metadata?.language?.length && getDirFromUILanguage() === 'rtl';
+      const documentRtl = writingDir?.rtl || uiRtl;
       const newRtl = getPageProgressionRTL(viewSettings.writingMode, bookDoc.dir, documentRtl);
       // Continuous scrolling keeps the neighbouring sections mounted, and they
       // finish loading *after* the one being read. A horizontal front matter
@@ -682,7 +797,9 @@ const FoliateViewer: React.FC<{
         const pageSettings = getPageViewSettings(viewSettings);
         applyFixedlayoutStyles(detail.doc, pageSettings, undefined, bookData.book?.format);
         if (bookData.book?.format === 'PDF' && renderer) {
-          renderer.pageColors = getPDFPageColors(pageSettings, getThemeCode());
+          // foliate-js fixed-layout reads `this.#pageColors.background` directly
+          // when re-rendering; pass `{}` rather than `undefined` to clear (#8137).
+          renderer.pageColors = getPDFPageColors(pageSettings, getThemeCode()) ?? {};
         }
       }
 
@@ -1053,6 +1170,7 @@ const FoliateViewer: React.FC<{
     onLoad: docLoadHandler,
     onStabilized: stabilizedHandler,
     onRelocate: progressRelocateHandler,
+    onPreview: pagePreviewHandler,
     onRendererRelocate: docRelocateHandler,
     onNavigateStart: navigateStartHandler,
     onNavigateEnd: navigateEndHandler,
@@ -1431,7 +1549,7 @@ const FoliateViewer: React.FC<{
       });
 
       if (bookData?.book?.format === 'PDF' && themeCode && renderer) {
-        renderer.pageColors = getPDFPageColors(pageSettings, themeCode);
+        renderer.pageColors = getPDFPageColors(pageSettings, themeCode) ?? {};
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

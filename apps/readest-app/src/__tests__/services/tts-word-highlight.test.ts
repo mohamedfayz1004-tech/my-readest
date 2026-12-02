@@ -3,7 +3,9 @@ import { describe, test, it, expect } from 'vitest';
 import {
   alignBoundariesToSpeech,
   computeWordOffsets,
+  extractSpeechWords,
   findBoundaryIndexAtTime,
+  findSpeechWordIndexAt,
   getTextSubRange,
   rangeTextExcludingInert,
 } from '@/services/tts/wordHighlight';
@@ -223,6 +225,42 @@ describe('rangeTextExcludingInert respects the range offsets', () => {
     expect(getTextSubRange(base, offsets[0]!.start, offsets[0]!.end)?.toString()).toBe('Those');
     expect(getTextSubRange(base, offsets[1]!.start, offsets[1]!.end)?.toString()).toBe('immortals');
     expect(getTextSubRange(base, offsets[2]!.start, offsets[2]!.end)?.toString()).toBe('crazy');
+  });
+});
+
+// System engines report boundaries as character offsets into the exact text
+// they were asked to speak; these helpers turn those offsets into row indexes.
+describe('system speech word mapping', () => {
+  test('extracts whitespace-delimited tokens with their offsets', () => {
+    expect(extractSpeechWords('Hello,  world!\nNext')).toEqual([
+      { text: 'Hello,', start: 0 },
+      { text: 'world!', start: 8 },
+      { text: 'Next', start: 15 },
+    ]);
+  });
+
+  test('treats a CJK run as one token', () => {
+    const words = extractSpeechWords('你好世界 Hello');
+    expect(words).toEqual([
+      { text: '你好世界', start: 0 },
+      { text: 'Hello', start: 5 },
+    ]);
+    expect(findSpeechWordIndexAt(words, 2)).toBe(0);
+  });
+
+  test.each([
+    ['first character', 0, 0],
+    ['inside the second token', 5, 1],
+    ['at the second token start', 4, 1],
+    ['past the last token', 999, 2],
+    ['before the text', -1, -1],
+  ])('maps an offset %s', (_label, offset, expected) => {
+    const words = extractSpeechWords('Dr. Smith bought');
+    expect(findSpeechWordIndexAt(words, offset)).toBe(expected);
+  });
+
+  test('returns -1 for empty input', () => {
+    expect(findSpeechWordIndexAt([], 0)).toBe(-1);
   });
 });
 

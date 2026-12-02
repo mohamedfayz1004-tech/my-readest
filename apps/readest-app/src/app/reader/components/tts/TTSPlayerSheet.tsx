@@ -19,13 +19,14 @@ import {
   MdTextDecrease,
   MdTextIncrease,
 } from 'react-icons/md';
+import { PiHighlighterFill } from 'react-icons/pi';
 import { RiForward30Line, RiReplay15Line, RiVoiceAiFill } from 'react-icons/ri';
 import { TbArrowBarToRight } from 'react-icons/tb';
 import { useAppRouter } from '@/hooks/useAppRouter';
 import { TTSVoice, TTSVoicesGroup } from '@/services/tts';
 import { MEDIA_OVERLAY_VOICE_ID } from '@/services/tts/mediaOverlay';
 import type { TTSLoopState } from '@/services/tts/TTSController';
-import { saveViewSettings } from '@/helpers/settings';
+import { saveSysSettings, saveViewSettings } from '@/helpers/settings';
 import { useEnv } from '@/context/EnvContext';
 import { useAuth } from '@/context/AuthContext';
 import { useReaderStore } from '@/store/readerStore';
@@ -43,7 +44,12 @@ import { getBookProgress } from '@/store/readerProgressStore';
 import { MULTILINGUAL_LANG } from '@/services/tts/types';
 import { getPagePreviewText, getSampleText } from '@/services/tts/voicePreviewText';
 import Dialog from '@/components/Dialog';
-import { BoxedList, SettingsRow, SettingsSelect } from '@/components/settings/primitives';
+import {
+  BoxedList,
+  SettingsInput,
+  SettingsRow,
+  SettingsSelect,
+} from '@/components/settings/primitives';
 import VoiceList from '@/components/tts/VoiceList';
 import { PageInfo } from '@/types/book';
 import { TTSPlaybackInfo } from './usePlaybackInfo';
@@ -54,6 +60,7 @@ import BufferingRing from './BufferingRing';
 import { TTSLyrics, useTTSLyrics } from './useTTSLyrics';
 import { usePlayerResize } from './usePlayerResize';
 import SpeedRuler, { formatRate } from './SpeedRuler';
+import PitchRuler from './PitchRuler';
 import TTSChaptersView from './TTSChaptersView';
 import { TTS_STOP_AT_CHAPTER_END } from '@/services/tts/TTSSessionManager';
 import type { UseTTSDownloadsResult } from '@/app/reader/hooks/useTTSDownloads';
@@ -104,10 +111,14 @@ type TTSPlayerSheetProps = {
   onTogglePlay: () => void;
   onBackward: (byMark: boolean) => void;
   onForward: (byMark: boolean) => void;
+  onHighlight?: () => void;
   loopState: TTSLoopState;
   onToggleLoop: () => void;
   onGetLyricLoopRange: () => { start: number; end: number } | null;
   onSetRate: (rate: number) => void;
+  // System voices only: the engine applies pitch to the next utterance.
+  onSetPitch: (pitch: number) => void;
+  supportsPitch: boolean;
   // The TTS clients finished initializing: until then there are no voices.
   clientsReady: boolean;
   onGetVoices: (lang: string) => Promise<TTSVoicesGroup[]>;
@@ -118,11 +129,16 @@ type TTSPlayerSheetProps = {
   voiceId: string;
   onSelectTimeout: (bookKey: string, value: number) => void;
   onSeek: (seconds: number) => Promise<void>;
+  onSeekRelative: (seconds: number) => Promise<void>;
   onSeekPreview: (seconds: number) => void;
   onGetPlaybackInfo: () => TTSPlaybackInfo | null;
   // Lyric view (#5755). Present only when the engine aligns audio to the text;
   // supportsLyrics false keeps the cover player.
   supportsLyrics: boolean;
+  supportsNarrationTimeSkip: boolean;
+  // Seconds the outer buttons skip in recorded narration, replacing the
+  // paragraph steps; undefined keeps the paragraph steps.
+  skipInterval?: number;
   // Playing, but nothing audible yet — the transport button wears a ring.
   buffering: boolean;
   onGetLyrics: () => Promise<TTSLyrics | null>;
@@ -155,10 +171,13 @@ const TTSPlayerSheet = ({
   onTogglePlay,
   onBackward,
   onForward,
+  onHighlight,
   loopState,
   onToggleLoop,
   onGetLyricLoopRange,
   onSetRate,
+  onSetPitch,
+  supportsPitch,
   clientsReady,
   onGetVoices,
   onSetVoice,
@@ -166,9 +185,12 @@ const TTSPlayerSheet = ({
   voiceId,
   onSelectTimeout,
   onSeek,
+  onSeekRelative,
   onSeekPreview,
   onGetPlaybackInfo,
   supportsLyrics,
+  supportsNarrationTimeSkip,
+  skipInterval,
   buffering,
   onGetLyrics,
   onGetActiveIndex,
@@ -208,6 +230,7 @@ const TTSPlayerSheet = ({
   const [voiceSection, setVoiceSection] = useState('');
   const [voiceQuery, setVoiceQuery] = useState('');
   const [rate, setRate] = useState(viewSettings?.ttsRate ?? 1.0);
+  const [pitch, setPitch] = useState(viewSettings?.ttsPitch ?? 1.0);
   const [selectedVoice, setSelectedVoice] = useState('');
   // Previews read the page being read aloud, else a sample in the voice's
   // language; one stops reading first, and picking a voice then resumes it.
@@ -287,12 +310,25 @@ const TTSPlayerSheet = ({
     group.voices.some((voice) => voice.id === MEDIA_OVERLAY_VOICE_ID),
   );
   const isNarrating = selectedVoice === MEDIA_OVERLAY_VOICE_ID;
+  const canCustomizeNarrationSkip = supportsNarrationTimeSkip && hasTimeline && !audioTransport;
+
+  const saveSkipInterval = (input: HTMLInputElement) => {
+    const current = useSettingsStore.getState().settings.ttsNarrationSkipSeconds;
+    const value = input.valueAsNumber;
+    if (input.validity.badInput || (input.value && (!Number.isSafeInteger(value) || value < 1))) {
+      input.value = current?.toString() ?? '';
+      return;
+    }
+    const next = input.value ? value : undefined;
+    if (next !== current) void saveSysSettings(envConfig, 'ttsNarrationSkipSeconds', next);
+  };
 
   // Fresh open: land on the main view with current rate/voice.
   useEffect(() => {
     if (!isOpen) return;
     setView('main');
     setRate(getViewSettings(bookKey)?.ttsRate ?? 1.0);
+    setPitch(getViewSettings(bookKey)?.ttsPitch ?? 1.0);
     setSelectedVoice(onGetVoiceId());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
@@ -357,6 +393,21 @@ const TTSPlayerSheet = ({
     // stale if anything else persisted settings since this sheet mounted.
     const { settings, setSettings, saveSettings } = useSettingsStore.getState();
     settings.globalViewSettings.ttsRate = value;
+    setSettings(settings);
+    saveSettings(envConfig, settings);
+  };
+
+  // Pitch is not live on either system engine: onSetPitch restarts reading
+  // with the new value. The setting is persisted beside the rate.
+  const handleSelectPitch = (value: number) => {
+    setPitch(value);
+    onSetPitch(value);
+
+    const vs = getViewSettings(bookKey)!;
+    vs.ttsPitch = value;
+    setViewSettings(bookKey, vs);
+    const { settings, setSettings, saveSettings } = useSettingsStore.getState();
+    settings.globalViewSettings.ttsPitch = value;
     setSettings(settings);
     saveSettings(envConfig, settings);
   };
@@ -429,10 +480,18 @@ const TTSPlayerSheet = ({
   // view floats the standard dialog close pill over its top-right corner.
   // Transport labels by step size: sentence and paragraph for speech, time
   // skip and audiobook chapter for a paired recording.
-  const prevLargeLabel = audioTransport ? _('Previous Chapter') : _('Previous Paragraph');
+  const prevLargeLabel = skipInterval
+    ? _('Back {{count}} Seconds', { count: skipInterval })
+    : audioTransport
+      ? _('Previous Chapter')
+      : _('Previous Paragraph');
   const prevSmallLabel = audioTransport ? _('Back 15 Seconds') : _('Previous Sentence');
   const nextSmallLabel = audioTransport ? _('Forward 30 Seconds') : _('Next Sentence');
-  const nextLargeLabel = audioTransport ? _('Next Chapter') : _('Next Paragraph');
+  const nextLargeLabel = skipInterval
+    ? _('Forward {{count}} Seconds', { count: skipInterval })
+    : audioTransport
+      ? _('Next Chapter')
+      : _('Next Paragraph');
   const loopLabel =
     loopState === 'off'
       ? _('Set Repeat Start (A)')
@@ -648,11 +707,17 @@ const TTSPlayerSheet = ({
                 className={arrowButtonClass}
                 title={prevLargeLabel}
                 aria-label={prevLargeLabel}
-                onClick={() => onBackward(false)}
+                onClick={() =>
+                  skipInterval ? void onSeekRelative(-skipInterval) : onBackward(false)
+                }
                 disabled={!clientsReady}
               >
                 {audioTransport ? (
                   <MdSkipPrevious size={iconSize24} />
+                ) : skipInterval ? (
+                  <span className='block max-w-10 truncate font-semibold tabular-nums'>
+                    −{skipInterval}
+                  </span>
                 ) : (
                   <MdKeyboardDoubleArrowLeft size={iconSize24} />
                 )}
@@ -707,11 +772,17 @@ const TTSPlayerSheet = ({
                 className={arrowButtonClass}
                 title={nextLargeLabel}
                 aria-label={nextLargeLabel}
-                onClick={() => onForward(false)}
+                onClick={() =>
+                  skipInterval ? void onSeekRelative(skipInterval) : onForward(false)
+                }
                 disabled={!clientsReady}
               >
                 {audioTransport ? (
                   <MdSkipNext size={iconSize24} />
+                ) : skipInterval ? (
+                  <span className='block max-w-10 truncate font-semibold tabular-nums'>
+                    +{skipInterval}
+                  </span>
                 ) : (
                   <MdKeyboardDoubleArrowRight size={iconSize24} />
                 )}
@@ -770,6 +841,19 @@ const TTSPlayerSheet = ({
                 {timerCaption}
               </span>
             </button>
+            {onHighlight && (
+              <button
+                type='button'
+                aria-label={_('Highlight')}
+                onClick={onHighlight}
+                className='not-eink:bg-base-200 eink-bordered flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl'
+              >
+                <PiHighlighterFill size={iconSize18} />
+                <span className='text-base-content/60 max-w-full truncate px-1 text-xs'>
+                  {_('Highlight')}
+                </span>
+              </button>
+            )}
           </div>
           {!isNarrating && downloads.supported && downloads.chapters.length > 0 && (
             <button
@@ -807,8 +891,37 @@ const TTSPlayerSheet = ({
         />
       )}
       {view === 'speed' && (
-        <div className='flex w-full flex-col items-center pb-4 pt-2'>
+        <div className='flex w-full flex-col items-center gap-4 pb-4 pt-2'>
           <SpeedRuler rate={rate} onSelect={handleSelectRate} />
+          {supportsPitch && (
+            <div className='w-full'>
+              <div className='text-base-content/60 px-4 text-xs font-semibold'>{_('Pitch')}</div>
+              <PitchRuler pitch={pitch} onSelect={handleSelectPitch} />
+            </div>
+          )}
+          {canCustomizeNarrationSkip && (
+            // The hint goes under the card: a row description is clamped to
+            // one line and cut it off on a phone.
+            <BoxedList className='w-full' description={_('Leave blank to skip by paragraph.')}>
+              <SettingsRow label={_('Skip Interval (Seconds)')}>
+                <SettingsInput
+                  type='number'
+                  inputMode='numeric'
+                  min={1}
+                  step={1}
+                  aria-label={_('Skip Interval (Seconds)')}
+                  defaultValue={skipInterval ?? ''}
+                  className='w-20'
+                  onBlur={(event) => saveSkipInterval(event.currentTarget)}
+                  // Capture phase: Dialog stops every keydown from bubbling
+                  // past its box, so a bubbling Enter handler never runs.
+                  onKeyDownCapture={(event) => {
+                    if (event.key === 'Enter') event.currentTarget.blur();
+                  }}
+                />
+              </SettingsRow>
+            </BoxedList>
+          )}
         </div>
       )}
       {view === 'voice' && (

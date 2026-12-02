@@ -171,6 +171,11 @@ const VoiceList: React.FC<VoiceListProps> = ({
                   {genderLabel(voice.gender)}
                 </span>
               )}
+              {voice.local !== undefined && (
+                <span className='badge badge-sm badge-ghost shrink-0'>
+                  {voice.local ? _('Offline') : _('Online')}
+                </span>
+              )}
             </span>
             <span className='text-base-content/65 truncate text-[0.85em]'>
               {[

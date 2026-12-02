@@ -75,6 +75,7 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
   const [ttsSkipInlineAnnotations, setTtsSkipInlineAnnotations] = useState(
     viewSettings.ttsSkipInlineAnnotations ?? false,
   );
+  const [ttsLocalOnly, setTtsLocalOnly] = useState(viewSettings.ttsLocalOnly ?? false);
   const [ttsHighlightStyle, setTtsHighlightStyle] = useState(
     viewSettings.ttsHighlightOptions.style,
   );
@@ -148,6 +149,12 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ttsSkipInlineAnnotations]);
 
+  useEffect(() => {
+    if (ttsLocalOnly === (viewSettings.ttsLocalOnly ?? false)) return;
+    saveViewSettings(envConfig, bookKey, 'ttsLocalOnly', ttsLocalOnly, false, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ttsLocalOnly]);
+
   // Every engine's voices, for the Voices page and to name the default here.
   useEffect(() => {
     let current = true;
@@ -155,11 +162,12 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
       appService,
       customServices: getEnabledCustomTTSServices,
       customAllowed: hasPremium,
+      localOnly: ttsLocalOnly,
     }).then((library) => current && setVoiceLibrary(library));
     return () => {
       current = false;
     };
-  }, [appService, hasPremium]);
+  }, [appService, hasPremium, ttsLocalOnly]);
 
   const refreshDefaultVoiceName = async () => {
     const chosen = TTSUtils.getDefaultVoice(voiceLang);
@@ -269,6 +277,13 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
           badge={hasPremium ? undefined : _('Premium')}
           onClick={handleOpenCustomServices}
           data-setting-id='settings.tts.customServices'
+        />
+        <SettingsSwitchRow
+          label={_('Local Voices Only')}
+          description={_('Read aloud without sending book text to a cloud speech service')}
+          checked={ttsLocalOnly}
+          onChange={() => setTtsLocalOnly(!ttsLocalOnly)}
+          data-setting-id='settings.tts.localOnly'
         />
       </BoxedList>
 

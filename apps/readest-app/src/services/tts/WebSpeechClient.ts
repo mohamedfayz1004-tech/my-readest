@@ -6,6 +6,8 @@ import { TTSGranularity, TTSMark, TTSVoice, TTSVoicesGroup } from './types';
 import { WEB_SPEECH_BLACKLISTED_VOICES } from './TTSData';
 import { TTSController } from './TTSController';
 import { TTSUtils } from './TTSUtils';
+import { extractSpeechWords, findSpeechWordIndexAt } from './wordHighlight';
+import { mapSpokenOffsetToSource, normalizeTextForSpeech } from '@/utils/arabicText';
 
 interface TTSBoundaryEvent {
   type: 'boundary' | 'end' | 'error';
@@ -14,9 +16,14 @@ interface TTSBoundaryEvent {
   mark?: string;
   charIndex?: number;
   charLength?: number;
+  wordIndex?: number;
+  words?: string[];
   error?: string;
 }
 
+// Chrome/WebView2 fires a 'word' boundary for each spoken word across the
+// utterance text. Sentence boundaries are ignored: the controller already
+// draws the sentence when the mark is dispatched.
 async function* speakWithMarks(
   ssml: string,
   primaryLang: string,
@@ -33,7 +40,10 @@ async function* speakWithMarks(
   for (const mark of marks) {
     const { language: voiceLang } = mark;
     dispatchSpeakMark(mark);
-    utterance.text = mark.text;
+    // Hand the engine a normalized (Arabic-safe) copy while keeping the
+    // original mark.text as the source of truth for word offsets.
+    const { text: spokenText, offsetMap } = normalizeTextForSpeech(mark.text, mark.language);
+    utterance.text = spokenText;
     utterance.rate = getRate();
     utterance.pitch = getPitch();
     const voice = await getVoice(voiceLang);
@@ -46,28 +56,68 @@ async function* speakWithMarks(
       setSpeakingLang(voiceLang);
     }
 
+    const words = extractSpeechWords(mark.text);
     yield {
       type: 'boundary',
       speaking: true,
       name: 'sentence',
       mark: mark.name,
+      words: words.map((word) => word.text),
     } as TTSBoundaryEvent;
 
-    const result = await new Promise<TTSBoundaryEvent>((resolve) => {
-      utterance.onend = () => resolve({ type: 'end', speaking: false });
-      utterance.onerror = (event) =>
-        resolve({
-          type: 'error',
-          speaking: false,
-          error: event.error,
-        });
+    // Boundary events arrive while the utterance plays, but an async generator
+    // can only yield from its own loop: queue them and wake the loop.
+    const events: TTSBoundaryEvent[] = [];
+    let finished = false;
+    let wake: (() => void) | null = null;
+    const push = (event: TTSBoundaryEvent) => {
+      events.push(event);
+      wake?.();
+      wake = null;
+    };
+    const waitForEvent = () =>
+      new Promise<void>((resolve) => {
+        wake = resolve;
+      });
 
-      synth.speak(utterance);
-    });
+    utterance.onboundary = (event) => {
+      if (event.name && event.name !== 'word') return;
+      // charIndex is an offset into the spoken (normalized) text; map it back
+      // to the original mark.text the words were extracted from.
+      const sourceIndex = mapSpokenOffsetToSource(event.charIndex, offsetMap);
+      push({
+        type: 'boundary',
+        speaking: true,
+        name: 'word',
+        charIndex: event.charIndex,
+        charLength: event.charLength,
+        wordIndex: findSpeechWordIndexAt(words, sourceIndex),
+      });
+    };
+    utterance.onend = () => {
+      finished = true;
+      push({ type: 'end', speaking: false });
+    };
+    utterance.onerror = (event) => {
+      finished = true;
+      push({ type: 'error', speaking: false, error: event.error });
+    };
 
-    yield result;
-    if (result.type === 'error') {
-      break;
+    synth.speak(utterance);
+
+    while (true) {
+      if (events.length > 0) {
+        const event = events.shift()!;
+        yield event;
+        if (event.type === 'end' || event.type === 'error') {
+          if (event.type === 'error') return;
+          break;
+        }
+      } else if (finished) {
+        break;
+      } else {
+        await waitForEvent();
+      }
     }
   }
 }
@@ -96,6 +146,11 @@ export class WebSpeechClient implements TTSClient {
   #currentVoiceId = '';
   #rate = 1.0;
   #pitch = 1.0;
+  #localOnly = false;
+  // Unknown until a 'word' boundary is observed: the first sentence of a
+  // session keeps its sentence highlight, then word mode takes over. Reset on
+  // a voice change because support is a property of the voice, not the API.
+  #wordBoundariesSupported = false;
 
   #synth = window.speechSynthesis;
 
@@ -147,13 +202,21 @@ export class WebSpeechClient implements TTSClient {
     return this.initialized;
   }
 
+  #isVoiceAllowed = (voice: SpeechSynthesisVoice) => {
+    // WebView2/Edge list their cloud "online (natural)" voices alongside the
+    // installed ones. Local-only mode must never select one: those send the
+    // text to Microsoft's service.
+    return !this.#localOnly || voice.localService === true;
+  };
+
   getVoiceIdFromLang = async (lang: string) => {
     const preferredVoiceId = TTSUtils.getPreferredVoice(this.name, lang);
-    const preferredVoice = this.#voices.find((v) => v.id === preferredVoiceId);
-    const defaultVoice = preferredVoice
-      ? preferredVoice
-      : (await this.getVoices(lang))[0]?.voices[0] || null;
-    return defaultVoice?.id || this.#currentVoiceId || '';
+    const preferredVoice = this.#voices.find(
+      (v) => v.id === preferredVoiceId && this.#isVoiceAllowed(v),
+    );
+    const defaultVoiceId = (await this.getVoices(lang))[0]?.voices[0]?.id;
+    const defaultVoice = this.#voices.find((v) => v.id === defaultVoiceId);
+    return preferredVoice?.id || defaultVoice?.id || this.#currentVoiceId || '';
   };
 
   getWebSpeechVoiceFromLang = async (lang: string) => {
@@ -169,13 +232,19 @@ export class WebSpeechClient implements TTSClient {
     // no need to preload for web speech
     if (preload) return;
 
+    let sawWordBoundary = false;
     for await (const ev of speakWithMarks(
       ssml,
       this.#primaryLang,
       () => this.#rate,
       () => this.#pitch,
       this.getWebSpeechVoiceFromLang,
-      (voiceId) => (this.#currentVoiceId = voiceId),
+      (voiceId) => {
+        if (this.#currentVoiceId && this.#currentVoiceId !== voiceId) {
+          this.#wordBoundariesSupported = false;
+        }
+        this.#currentVoiceId = voiceId;
+      },
       (lang) => (this.#speakingLang = lang),
       (mark) => this.controller?.dispatchSpeakMark(mark),
     )) {
@@ -185,6 +254,14 @@ export class WebSpeechClient implements TTSClient {
         return;
       }
       if (ev.type === 'boundary') {
+        if (ev.name === 'sentence') {
+          sawWordBoundary = false;
+          this.controller?.prepareSpeakWords?.(ev.words ?? []);
+        } else if (ev.wordIndex !== undefined && ev.wordIndex >= 0) {
+          sawWordBoundary = true;
+          this.#wordBoundariesSupported = true;
+          this.controller?.dispatchSpeakWord?.(ev.wordIndex);
+        }
         yield {
           code: 'boundary',
           mark: ev.mark ?? '',
@@ -193,6 +270,9 @@ export class WebSpeechClient implements TTSClient {
       } else if (ev.type === 'error') {
         yield { code: 'error', message: ev.error ?? 'Unknown error' } as TTSMessageEvent;
       } else if (ev.type === 'end') {
+        // This voice just showed it has no word boundaries: fall back to the
+        // sentence highlight for the next mark instead of leaving it blank.
+        if (!sawWordBoundary) this.#wordBoundariesSupported = false;
         yield { code: 'end', message: 'Speech finished' } as TTSMessageEvent;
       }
     }
@@ -228,20 +308,34 @@ export class WebSpeechClient implements TTSClient {
 
   async setVoice(voiceId: string) {
     const selectedVoice = this.#voices.find((v) => v.id === voiceId);
-    if (selectedVoice) {
+    if (selectedVoice && this.#isVoiceAllowed(selectedVoice)) {
+      if (this.#currentVoiceId !== selectedVoice.id) {
+        this.#wordBoundariesSupported = false;
+      }
       this.#currentVoiceId = selectedVoice.id;
     }
   }
 
+  setLocalOnly(localOnly: boolean) {
+    this.#localOnly = localOnly;
+    if (localOnly) {
+      const current = this.#voices.find((voice) => voice.id === this.#currentVoiceId);
+      if (current && !this.#isVoiceAllowed(current)) this.#currentVoiceId = '';
+    }
+  }
+
   async getAllVoices(): Promise<TTSVoice[]> {
-    const voices = this.#voices.map((voice) => {
-      return {
-        id: voice.id,
-        name: voice.name,
-        lang: voiceLang(voice),
-        disabled: !this.initialized,
-      } as TTSVoice;
-    });
+    const voices = this.#voices
+      .filter((voice) => this.#isVoiceAllowed(voice))
+      .map((voice) => {
+        return {
+          id: voice.id,
+          name: voice.name,
+          lang: voiceLang(voice),
+          local: voice.localService,
+          disabled: !this.initialized,
+        } as TTSVoice;
+      });
     return voices;
   }
 
@@ -259,6 +353,7 @@ export class WebSpeechClient implements TTSClient {
     // body text); the requested locale's voices sort first. See #4033.
     const filteredVoices = this.#voices
       .filter((voice) => isSameLang(voiceLang(voice), lang))
+      .filter(this.#isVoiceAllowed)
       .filter(isNotBlacklisted);
     const availableVoiceIds = new Set(filteredVoices.map((voice) => voice.voiceURI));
     const seenIds = new Set<string>();
@@ -279,6 +374,7 @@ export class WebSpeechClient implements TTSClient {
             id: voice.voiceURI,
             name: voice.name,
             lang: voiceLang(voice),
+            local: voice.localService,
           }) as TTSVoice,
       )
       .filter((voice) => {
@@ -304,8 +400,15 @@ export class WebSpeechClient implements TTSClient {
 
   getCapabilities(): TTSCapabilities {
     // Direct-speak engine: the OS renders the audio, so there is no media
-    // clock, no word boundaries, and no gap or live-rate control.
-    return { wordBoundaries: false, mediaClock: false, gapControl: false, liveRateChange: false };
+    // clock and no gap or live-rate control. Word boundaries become available
+    // once a voice proves it reports them; pitch is an utterance property.
+    return {
+      wordBoundaries: this.#wordBoundariesSupported,
+      mediaClock: false,
+      gapControl: false,
+      liveRateChange: false,
+      pitchControl: true,
+    };
   }
 
   getGranularities(): TTSGranularity[] {
