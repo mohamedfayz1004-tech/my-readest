@@ -1,0 +1,33 @@
+diff --git a/packages/foliate-js/pdf.js b/packages/foliate-js/pdf.js
+--- a/packages/foliate-js/pdf.js
++++ b/packages/foliate-js/pdf.js
+@@ -998,7 +998,12 @@
+     const fontScale = getFontScale(doc)
+     if (fontScale !== 1) container.style.setProperty('--text-scale-factor',
+         `calc(var(--total-scale-factor) * var(--min-font-size) / ${fontScale})`)
+     placeLineBreaks(container)
++    // Readest OCR hook: re-inject cached OCR spans for the new viewport without
++    // re-running recognition. No OCR/Tesseract dependency lives in foliate-js.
++    doc.__ocrDisplayViewport = displayViewport
++    if (typeof doc.__ocrRerender === 'function') doc.__ocrRerender(displayViewport)
++
+     // hide "offscreen" canvases appended to document when rendering text layer
+     // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/pdf_viewer.css#L51-L58
+     for (const hiddenCanvas of document.querySelectorAll('.hiddenCanvasElement'))
+@@ -1233,6 +1245,17 @@
+         return page
+     }
++    // Readest OCR hook: expose the loaded pdf.js page and its viewports so the
++    // optional OCR service can render/profile without a second document load.
++    book.getPDFPage = async i => getPage(i)
++    book.getPDFLayout = async (i, scale = 1, rotation = 0) => {
++        const page = await getPage(i)
++        return {
++            css: page.getViewport({ scale: 1, rotation }),
++            render: page.getViewport({ scale, rotation }),
++        }
++    }
+     book.sections = Array.from({ length: pdf.numPages }).map((_, i) => ({
+         id: i,
+         load: async () => {
+             const cached = cache.get(i)

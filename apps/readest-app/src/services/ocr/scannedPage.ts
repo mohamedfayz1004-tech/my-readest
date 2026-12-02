@@ -1,0 +1,156 @@
+// Measurable PDF text-layer usability profiling (integration plan §1).
+//
+// Presence of a text layer is NOT the criterion: a scanned page can carry an
+// empty, corrupted, sparse or misordered layer. Only `empty`, `corrupted`,
+// `sparse` and `misordered` trigger the OCR fallback; a short but valid layer
+// (e.g. a mostly-white title page) stays on the text layer.
+
+import type { TextLayerClass, TextLayerItem, TextLayerProfile } from './types';
+
+/** Versioned thresholds. Bump `version` when any default changes. */
+export const TEXT_LAYER_THRESHOLDS = {
+  version: 1,
+  emptyCharCount: 20,
+  replacementRatio: 0.05,
+  controlRatio: 0.1,
+  alnumRatio: 0.5,
+  sparseBboxCoverage: 0.05,
+  sparseWordCount: 15,
+  sparseInkRatio: 0.02,
+  misorderedScore: 0.6,
+} as const;
+
+const LETTER = /\p{L}/gu;
+const ALNUM = /[\p{L}\p{N}]/gu;
+const CONTROL = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
+const WHITESPACE = /\s/gu;
+
+const SCRIPT_PATTERNS = {
+  arabic: /\p{Script=Arabic}/gu,
+  latin: /\p{Script=Latin}/gu,
+} as const;
+
+export interface PageArea {
+  width: number;
+  height: number;
+}
+
+const countChars = (text: string, pattern: RegExp): number => {
+  const matches = text.match(pattern);
+  return matches ? matches.length : 0;
+};
+
+/** Area of the union of axis-aligned boxes, via a vertical sweep. */
+export const unionArea = (boxes: { x0: number; y0: number; x1: number; y1: number }[]): number => {
+  if (boxes.length === 0) return 0;
+  const xs = [...new Set(boxes.flatMap((b) => [b.x0, b.x1]))].sort((a, b) => a - b);
+  let area = 0;
+  for (let i = 0; i < xs.length - 1; i++) {
+    const left = xs[i]!;
+    const right = xs[i + 1]!;
+    const width = right - left;
+    if (width <= 0) continue;
+    const mid = (left + right) / 2;
+    const intervals = boxes
+      .filter((b) => b.x0 <= mid && b.x1 >= mid)
+      .map((b) => [b.y0, b.y1] as const)
+      .sort((a, b) => a[0] - b[0]);
+    let merged = 0;
+    let curStart = Number.POSITIVE_INFINITY;
+    let curEnd = Number.NEGATIVE_INFINITY;
+    for (const [y0, y1] of intervals) {
+      if (y0 > curEnd) {
+        if (curEnd > curStart) merged += curEnd - curStart;
+        curStart = y0;
+        curEnd = y1;
+      } else {
+        curEnd = Math.max(curEnd, y1);
+      }
+    }
+    if (curEnd > curStart) merged += curEnd - curStart;
+    area += width * merged;
+  }
+  return area;
+};
+
+/** Kendall τ between the given item order and the geometric top→bottom order. */
+export const orderScore = (items: TextLayerItem[]): number => {
+  const n = items.length;
+  if (n < 2) return 1;
+  const geometric = items
+    .map((item, index) => ({ index, y: item.y, x: item.x }))
+    .sort((a, b) => (a.y === b.y ? a.x - b.x : a.y - b.y));
+  const rank = new Array<number>(n);
+  geometric.forEach((entry, position) => {
+    rank[entry.index] = position;
+  });
+  let inversions = 0;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (rank[i]! > rank[j]!) inversions++;
+    }
+  }
+  const pairs = (n * (n - 1)) / 2;
+  return 1 - (2 * inversions) / pairs;
+};
+
+export const classifyTextLayer = (profile: Omit<TextLayerProfile, 'class'>): TextLayerClass => {
+  const t = TEXT_LAYER_THRESHOLDS;
+  if (profile.itemCount === 0 || profile.charCount < t.emptyCharCount) return 'empty';
+  if (
+    profile.replacementRatio > t.replacementRatio ||
+    profile.controlRatio > t.controlRatio ||
+    profile.alnumRatio < t.alnumRatio
+  ) {
+    return 'corrupted';
+  }
+  if (
+    (profile.bboxCoverage < t.sparseBboxCoverage || profile.wordCount < t.sparseWordCount) &&
+    profile.inkRatio > t.sparseInkRatio
+  ) {
+    return 'sparse';
+  }
+  if (profile.orderScore < t.misorderedScore) return 'misordered';
+  return 'usable';
+};
+
+export interface ProfileInput {
+  items: TextLayerItem[];
+  pageArea: PageArea;
+  /** Fraction of non-white pixels in a 64px thumbnail render. */
+  inkRatio: number;
+  /** Scripts the book is expected to use, e.g. ['arabic'] or ['latin']. */
+  expectedScripts: readonly ('arabic' | 'latin')[];
+}
+
+export const profileTextLayer = (input: ProfileInput): TextLayerProfile => {
+  const { items, pageArea, inkRatio, expectedScripts } = input;
+  const text = items.map((item) => item.str).join(' ');
+  const charCount = text.replace(WHITESPACE, '').length;
+  const wordCount = text.split(WHITESPACE).filter((word) => word.length > 0).length;
+  const letters = countChars(text, LETTER);
+  const alnum = countChars(text, ALNUM);
+  const expected = expectedScripts
+    .map((script) => countChars(text, SCRIPT_PATTERNS[script]))
+    .reduce((sum, value) => sum + value, 0);
+  const area = Math.max(pageArea.width * pageArea.height, 1);
+  const boxes = items.map((item) => ({
+    x0: item.x,
+    y0: item.y,
+    x1: item.x + item.width,
+    y1: item.y + item.height,
+  }));
+  const base = {
+    itemCount: items.length,
+    charCount,
+    wordCount,
+    alnumRatio: charCount === 0 ? 0 : alnum / charCount,
+    replacementRatio: charCount === 0 ? 0 : countChars(text, /\uFFFD/gu) / charCount,
+    controlRatio: charCount === 0 ? 0 : countChars(text, CONTROL) / charCount,
+    scriptFrac: letters === 0 ? 0 : expected / letters,
+    bboxCoverage: unionArea(boxes) / area,
+    orderScore: orderScore(items),
+    inkRatio,
+  };
+  return { ...base, class: classifyTextLayer(base) };
+};
