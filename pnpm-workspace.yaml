@@ -13,10 +13,14 @@ allowBuilds:
   geckodriver: true
   protobufjs: true
   sharp: true
+  tesseract.js: false
   workerd: true
 
 onlyBuiltDependencies:
   - sharp
+
+ignoredBuiltDependencies:
+  - tesseract.js
 
 patchedDependencies:
   '@ai-sdk/provider-utils@4.0.57': patches/@ai-sdk__provider-utils@4.0.57.patch
