@@ -90,6 +90,49 @@ const makeSpan = (
   return span;
 };
 
+const isArabicWord = (word: OCRWord): boolean => word.script === 'arabic';
+
+/**
+ * Put an Arabic-dominant line into logical right-to-left order: Arabic runs
+ * rightmost-first, embedded non-Arabic runs left-to-right, and runs themselves
+ * ordered right-to-left. Tesseract normally emits logical order; this is a
+ * guard against engines that emit visual left-to-right order.
+ */
+export const orderLineWords = <T extends { word: OCRWord; box: OCRBBox }>(
+  entries: readonly T[],
+): T[] => {
+  if (!entries.length) return [];
+  const lines = new Map<number, T[]>();
+  for (const entry of entries) {
+    const key = entry.word.lineIndex;
+    const line = lines.get(key);
+    if (line) line.push(entry);
+    else lines.set(key, [entry]);
+  }
+
+  const ordered: T[] = [];
+  for (const line of lines.values()) {
+    const arabic = line.filter((e) => isArabicWord(e.word)).length;
+    if (arabic === 0) {
+      ordered.push(...line);
+      continue;
+    }
+    const runs: T[][] = [];
+    for (const entry of line) {
+      const last = runs[runs.length - 1];
+      if (last && isArabicWord(last[0]!.word) === isArabicWord(entry.word)) last.push(entry);
+      else runs.push([entry]);
+    }
+    for (const run of runs) {
+      if (isArabicWord(run[0]!.word)) run.sort((a, b) => b.box.x0 - a.box.x0);
+      else run.sort((a, b) => a.box.x0 - b.box.x0);
+    }
+    runs.sort((a, b) => Math.max(...b.map((e) => e.box.x0)) - Math.max(...a.map((e) => e.box.x0)));
+    ordered.push(...runs.flat());
+  }
+  return ordered;
+};
+
 /** Build a detached fragment; pure with respect to the live document. */
 export const buildOCRFragment = (
   doc: Document,
@@ -102,17 +145,17 @@ export const buildOCRFragment = (
   if (!words.length || pdfBoxes.length !== words.length) return fragment;
 
   const lang = dominantLang(words);
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i]!;
-    const pdfBox = pdfBoxes[i]!;
+  const ordered = orderLineWords(words.map((word, i) => ({ word, box: pdfBoxes[i]! })));
+  for (let position = 0; position < ordered.length; position++) {
+    const { word, box: pdfBox } = ordered[position]!;
     const box = pdfBoxToDisplay(displayViewport, pdfBox);
-    const next = words[i + 1];
-    const last = i === words.length - 1;
+    const next = ordered[position + 1];
+    const last = position === ordered.length - 1;
     fragment.appendChild(makeSpan(doc, word, box, lang, !last));
     if (
       !last &&
       next &&
-      (next.lineIndex !== word.lineIndex || next.paragraphIndex !== word.paragraphIndex)
+      (next.word.lineIndex !== word.lineIndex || next.word.paragraphIndex !== word.paragraphIndex)
     ) {
       fragment.appendChild(doc.createElement('br'));
     }
