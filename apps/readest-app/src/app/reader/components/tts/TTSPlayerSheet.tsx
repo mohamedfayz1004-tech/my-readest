@@ -107,6 +107,7 @@ type TTSPlayerSheetProps = {
   timeoutOption: number;
   timeoutTimestamp: number;
   chapterRemainingSec: number | null;
+  bookRemainingSec?: number | null;
   onClose: () => void;
   onTogglePlay: () => void;
   onBackward: (byMark: boolean) => void;
@@ -167,6 +168,7 @@ const TTSPlayerSheet = ({
   timeoutOption,
   timeoutTimestamp,
   chapterRemainingSec,
+  bookRemainingSec,
   onClose,
   onTogglePlay,
   onBackward,
@@ -666,6 +668,11 @@ const TTSPlayerSheet = ({
                 {_('{{time}} left in chapter', { time: formatPlaybackTime(chapterRemainingSec) })}
               </span>
             )
+          )}
+          {bookRemainingSec != null && (
+            <span className='text-base-content/70 text-xs'>
+              {_('{{time}} left in book', { time: formatPlaybackTime(bookRemainingSec) })}
+            </span>
           )}
           {/* With its two mode buttons the row needs about 355 px at phone icon
               sizes. A 360 px phone, or the desktop card dragged to its minimum,

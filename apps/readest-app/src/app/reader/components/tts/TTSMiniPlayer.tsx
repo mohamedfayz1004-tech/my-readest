@@ -97,6 +97,7 @@ type TTSMiniPlayerProps = {
   audioTransport: boolean;
   timeoutTimestamp: number;
   chapterRemainingSec: number | null;
+  bookRemainingSec?: number | null;
   gridInsets: Insets;
   onTogglePlay: () => void;
   onBackward: (byMark: boolean) => void;
@@ -131,6 +132,7 @@ const TTSMiniPlayer = ({
   audioTransport,
   timeoutTimestamp,
   chapterRemainingSec,
+  bookRemainingSec,
   gridInsets,
   onTogglePlay,
   onBackward,
@@ -230,17 +232,27 @@ const TTSMiniPlayer = ({
   // timeline case so the two never read as different quantities.
   const chapterLabel =
     chapterRemainingSec !== null
-      ? _('{{time}} left in chapter', {
-          time: formatPlaybackTime(chapterRemainingSec / Math.max(rate, 0.1)),
-        })
+      ? _('{{time}} left in chapter', { time: formatPlaybackTime(chapterRemainingSec) })
       : '';
-  const timeLabel = elapsedLabel ? `${elapsedLabel} · ${remainingLabel}` : chapterLabel;
+  const bookLabel =
+    bookRemainingSec != null
+      ? _('{{time}} left in book', { time: formatPlaybackTime(bookRemainingSec, forceHours) })
+      : '';
+  const timeLabel = [
+    elapsedLabel ? `${elapsedLabel} · ${remainingLabel}` : '',
+    chapterLabel,
+    bookLabel,
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const compactLabel =
     hasTimeline && ready
       ? `-${formatCompactTime(remainingSec)}`
       : chapterRemainingSec !== null
-        ? `-${formatCompactTime(chapterRemainingSec / Math.max(rate, 0.1))}`
-        : '';
+        ? `-${formatCompactTime(chapterRemainingSec)}`
+        : bookRemainingSec != null
+          ? `-${formatCompactTime(bookRemainingSec)}`
+          : '';
   // A minimal-row transport button starts at its glyph (at least the 32px hit
   // target) and grows back to 4px a side as the row has room, so on a 360dp
   // phone or under a large Android system font (#8118) its side padding goes

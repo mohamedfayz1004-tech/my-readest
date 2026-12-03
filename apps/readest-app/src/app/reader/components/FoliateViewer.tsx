@@ -317,6 +317,7 @@ const FoliateViewer: React.FC<{
       ocrResume?: () => void;
       ocrStartBook?: () => Promise<void>;
       ocrAutoInject?: (doc: Document) => Promise<void>;
+      ocrStats?: () => { pages: number; words: number };
       getPDFPage?: (index: number) => Promise<unknown>;
       primaryLanguage?: string;
     } | null;
@@ -331,6 +332,8 @@ const FoliateViewer: React.FC<{
     const cache = new OCRCache();
     const queue = new OCRQueue();
     let current = new AbortController();
+    let ocrPages = 0;
+    let ocrWords = 0;
     const expectedScripts: ('arabic' | 'latin')[] = String(
       (book as { primaryLanguage?: string }).primaryLanguage ?? '',
     )
@@ -372,6 +375,8 @@ const FoliateViewer: React.FC<{
           injectOCRSpans(doc, outcome, pdfBoxes, vp);
         };
         await cache.set(bookKey, sectionIndex + 1, { result: outcome.result!, pdfBoxes });
+        ocrPages += 1;
+        ocrWords += outcome.result?.words.length ?? 0;
       }
       return { outcome, pdfBoxes, ok };
     };
@@ -399,6 +404,7 @@ const FoliateViewer: React.FC<{
     };
 
     book.ocrCancel = () => current.abort();
+    book.ocrStats = () => ({ pages: ocrPages, words: ocrWords });
     book.ocrPause = () => queue.pause();
     book.ocrResume = () => queue.resume();
     book.ocrAutoInject = async (doc: Document) => {
@@ -521,6 +527,7 @@ const FoliateViewer: React.FC<{
       book.ocrResume = undefined;
       book.ocrStartBook = undefined;
       book.ocrAutoInject = undefined;
+      book.ocrStats = undefined;
     };
   }, [bookData?.book, bookData?.bookDoc, bookKey, viewSettings]);
 

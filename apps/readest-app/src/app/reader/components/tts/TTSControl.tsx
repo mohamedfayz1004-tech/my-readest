@@ -142,6 +142,7 @@ const TTSControl: React.FC<TTSControlProps> = ({ bookKey, gridInsets }) => {
           audioTransport={audioTransport}
           timeoutTimestamp={tts.timeoutTimestamp}
           chapterRemainingSec={tts.chapterRemainingSec}
+          bookRemainingSec={tts.bookRemainingSec}
           gridInsets={gridInsets}
           onTogglePlay={tts.handleTogglePlay}
           onBackward={tts.handleBackward}
@@ -166,6 +167,7 @@ const TTSControl: React.FC<TTSControlProps> = ({ bookKey, gridInsets }) => {
           timeoutOption={tts.timeoutOption}
           timeoutTimestamp={tts.timeoutTimestamp}
           chapterRemainingSec={tts.chapterRemainingSec}
+          bookRemainingSec={tts.bookRemainingSec}
           onClose={() => setShowPlayerSheet(false)}
           onTogglePlay={tts.handleTogglePlay}
           onBackward={tts.handleBackward}

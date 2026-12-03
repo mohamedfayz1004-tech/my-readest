@@ -87,7 +87,7 @@ describe('TTSMiniPlayer', () => {
         disconnect = disconnectObserver;
       },
     );
-    viewSettingsOverride = {};
+    viewSettingsOverride = { ttsRate: 1 };
     readerState.hoveredBookKey = '';
     readerState.bottomBarTab = '';
     progressState.sectionLabel = 'Chapter 5';
@@ -104,7 +104,7 @@ describe('TTSMiniPlayer', () => {
   // listens by, and carrying both got the pair chopped off at any UI font size
   // above 13px.
   test('minimal style shows only the remaining time, dropping elapsed, chapter, title and cover', () => {
-    viewSettingsOverride = { ttsPlayerStyle: 'minimal' };
+    viewSettingsOverride = { ttsPlayerStyle: 'minimal', ttsRate: 1 };
     getBookData.mockReturnValue({
       book: { title: 'Alice in Wonderland', coverImageUrl: 'blob:cover' },
     });
@@ -117,7 +117,7 @@ describe('TTSMiniPlayer', () => {
   });
 
   test('minimal style drops the seconds from the remaining time above an hour', () => {
-    viewSettingsOverride = { ttsPlayerStyle: 'minimal' };
+    viewSettingsOverride = { ttsPlayerStyle: 'minimal', ttsRate: 1 };
     // 2h01m30s left: the compact form keeps the row five columns wide.
     const info = { position: 100, duration: 7390, measuredFraction: 0.1 };
     render(<TTSMiniPlayer {...makeProps({ onGetPlaybackInfo: vi.fn().mockReturnValue(info) })} />);
@@ -132,7 +132,7 @@ describe('TTSMiniPlayer', () => {
 
   test('minimal style stacks the sleep timer on a second line below the time', () => {
     vi.useFakeTimers();
-    viewSettingsOverride = { ttsPlayerStyle: 'minimal' };
+    viewSettingsOverride = { ttsPlayerStyle: 'minimal', ttsRate: 1 };
     render(<TTSMiniPlayer {...makeProps({ timeoutTimestamp: Date.now() + 90_000 })} />);
     const body = screen.getByLabelText('Open Read Aloud player');
     expect(body.className).toContain('flex-col');
@@ -146,7 +146,7 @@ describe('TTSMiniPlayer', () => {
   });
 
   test('minimal style centers the remaining time at full weight', () => {
-    viewSettingsOverride = { ttsPlayerStyle: 'minimal' };
+    viewSettingsOverride = { ttsPlayerStyle: 'minimal', ttsRate: 1 };
     render(<TTSMiniPlayer {...makeProps()} />);
     const body = screen.getByLabelText('Open Read Aloud player');
     expect(body.className).toContain('justify-center');
@@ -156,7 +156,7 @@ describe('TTSMiniPlayer', () => {
   });
 
   test('sentence and paragraph skips and play/pause drive the transport callbacks', () => {
-    viewSettingsOverride = { ttsPlayerStyle: 'minimal' };
+    viewSettingsOverride = { ttsPlayerStyle: 'minimal', ttsRate: 1 };
     const props = makeProps();
     render(<TTSMiniPlayer {...props} />);
     fireEvent.click(screen.getByLabelText('Previous Sentence'));
@@ -174,7 +174,7 @@ describe('TTSMiniPlayer', () => {
   });
 
   test('a recorded narration skip interval replaces only the paragraph steps', () => {
-    viewSettingsOverride = { ttsPlayerStyle: 'minimal' };
+    viewSettingsOverride = { ttsPlayerStyle: 'minimal', ttsRate: 1 };
     const props = makeProps({ skipInterval: 3 });
     render(<TTSMiniPlayer {...props} />);
     expect(screen.queryByLabelText('Previous Paragraph')).toBeNull();
@@ -188,7 +188,7 @@ describe('TTSMiniPlayer', () => {
   });
 
   test('a paired audiobook seeks and skips chapters from the same four transport slots', () => {
-    viewSettingsOverride = { ttsPlayerStyle: 'minimal' };
+    viewSettingsOverride = { ttsPlayerStyle: 'minimal', ttsRate: 1 };
     const props = makeProps({ audioTransport: true });
     render(<TTSMiniPlayer {...props} />);
     for (const label of [
@@ -220,7 +220,7 @@ describe('TTSMiniPlayer', () => {
   });
 
   test('play and pause glyphs share a size so toggling does not shift the row', () => {
-    viewSettingsOverride = { ttsPlayerStyle: 'minimal' };
+    viewSettingsOverride = { ttsPlayerStyle: 'minimal', ttsRate: 1 };
     const { rerender } = render(<TTSMiniPlayer {...makeProps({ isPlaying: true })} />);
     const pauseWidth = screen.getByLabelText('Pause').querySelector('svg')?.getAttribute('width');
     rerender(<TTSMiniPlayer {...makeProps({ isPlaying: false })} />);
@@ -240,7 +240,7 @@ describe('TTSMiniPlayer', () => {
   // #5310: an accidental hit on a sixth crowded glyph ends the session, and
   // stopping already lives on the toolbar TTS button that started it.
   test('minimal style has no stop button, leaving five transport glyphs', () => {
-    viewSettingsOverride = { ttsPlayerStyle: 'minimal' };
+    viewSettingsOverride = { ttsPlayerStyle: 'minimal', ttsRate: 1 };
     render(<TTSMiniPlayer {...makeProps()} />);
     expect(screen.queryByLabelText('Stop reading aloud')).toBeNull();
     const row = screen.getByLabelText('Next Sentence').closest('[dir="ltr"]');
@@ -251,7 +251,7 @@ describe('TTSMiniPlayer', () => {
   // The transport halves, not the time, take the row's slack -- otherwise the
   // glyphs stay crammed against the edges while the sides sit empty (#5310).
   test('minimal style spreads each transport half across its side', () => {
-    viewSettingsOverride = { ttsPlayerStyle: 'minimal' };
+    viewSettingsOverride = { ttsPlayerStyle: 'minimal', ttsRate: 1 };
     render(<TTSMiniPlayer {...makeProps()} />);
     const left = screen.getByLabelText('Previous Sentence').parentElement;
     const right = screen.getByLabelText('Next Sentence').parentElement;
@@ -264,7 +264,7 @@ describe('TTSMiniPlayer', () => {
   // progress line on the bottom edge, and the remaining time moves to the far
   // right where it hangs over the un-played part of that line.
   test('minimal style centers the play button and puts the time on the right', () => {
-    viewSettingsOverride = { ttsPlayerStyle: 'minimal' };
+    viewSettingsOverride = { ttsPlayerStyle: 'minimal', ttsRate: 1 };
     render(<TTSMiniPlayer {...makeProps()} />);
     const play = screen.getByLabelText('Pause');
     const row = play.parentElement;
@@ -284,7 +284,7 @@ describe('TTSMiniPlayer', () => {
   });
 
   test('minimal style shows a bare countdown when there is no playback timeline', () => {
-    viewSettingsOverride = { ttsPlayerStyle: 'minimal' };
+    viewSettingsOverride = { ttsPlayerStyle: 'minimal', ttsRate: 1 };
     render(
       <TTSMiniPlayer
         {...makeProps({
@@ -302,7 +302,7 @@ describe('TTSMiniPlayer', () => {
   });
 
   test('tapping the body expands the player sheet', () => {
-    viewSettingsOverride = { ttsPlayerStyle: 'minimal' };
+    viewSettingsOverride = { ttsPlayerStyle: 'minimal', ttsRate: 1 };
     const props = makeProps();
     render(<TTSMiniPlayer {...props} />);
     fireEvent.click(screen.getByLabelText('Open Read Aloud player'));

@@ -29,7 +29,7 @@ import { throttle } from '@/utils/throttle';
 import { isCfiInLocation, startInNextText } from '@/utils/cfi';
 import { getLocale } from '@/utils/misc';
 import { getPDFSpeechLang } from '@/utils/lang';
-import { estimateTTSTime } from '@/utils/ttsTime';
+import { estimateBookRemainingBaseSec, estimateTTSTime, getBookWordCount } from '@/utils/ttsTime';
 import { pageBreakFraction } from '@/utils/ttsPageFollow';
 import { getTextSubRange, rangeTextExcludingInert } from '@/services/tts/wordHighlight';
 import { releaseUnblockAudio, ttsMediaBridge, unblockAudio } from '@/services/tts/ttsMediaBridge';
@@ -171,6 +171,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
   const playbackStateRef = useRef<'playing' | 'paused' | 'stopped'>('stopped');
   const [ttsController, setTtsController] = useState<TTSController | null>(null);
   const [ttsClientsInited, setTtsClientsInitialized] = useState(false);
+  const [bookWordCount, setBookWordCount] = useState<number | null>(null);
   // Whether the transport steps by recording time and audiobook chapter
   // (paired audiobook) rather than by sentence and paragraph. State, not a
   // per-render read of the controller: an adopted session flips
@@ -822,6 +823,39 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     const rate = viewSettings?.ttsRate ?? 1;
     return estimateTTSTime(progress, rate);
   }, [progress, viewSettings?.ttsRate]);
+
+  const isFixedLayout = bookData?.bookDoc?.rendition?.layout === 'pre-paginated';
+  useEffect(() => {
+    if (isFixedLayout || !bookData?.book) return;
+    let cancelled = false;
+    void getBookWordCount(bookKey, bookData.book).then((words) => {
+      if (!cancelled) setBookWordCount(words);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [bookKey, bookData?.book, isFixedLayout]);
+
+  const bookRemainingSec = useMemo(() => {
+    const rate = Math.max(viewSettings?.ttsRate ?? 1, 0.1);
+    const ocrStats = (
+      bookData?.book as { ocrStats?: () => { pages: number; words: number } } | undefined
+    )?.ocrStats?.();
+    const base = estimateBookRemainingBaseSec({
+      book: bookData?.book,
+      layout: bookData?.bookDoc?.rendition?.layout,
+      progress,
+      totalWords: bookWordCount,
+      ocrStats,
+    });
+    return base !== null ? Math.max(0, Math.round(base / rate)) : null;
+  }, [
+    bookData?.book,
+    bookData?.bookDoc?.rendition?.layout,
+    bookWordCount,
+    progress,
+    viewSettings?.ttsRate,
+  ]);
 
   const getTTSTargetLang = useCallback((): string | null => {
     const vs = getViewSettings(bookKey);
@@ -1524,7 +1558,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     timeoutOption,
     timeoutTimestamp,
     chapterRemainingSec: ttsTime.chapterRemainingSec,
-    bookRemainingSec: ttsTime.bookRemainingSec,
+    bookRemainingSec,
     finishAtTimestamp: ttsTime.finishAtTimestamp,
     handleTogglePlay,
     handleHighlight,
