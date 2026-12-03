@@ -215,7 +215,8 @@ const TTSMiniPlayer = ({
   const forceHours = total >= 3600;
   const playedPct = ready && total > 0 ? Math.min((position / total) * 100, 100) : 0;
   const bufferedPct = ready ? Math.max(playedPct, Math.min(measuredFraction, 1) * 100) : 0;
-  const remainingSec = Math.max(total - position, 0);
+  const rate = viewSettings?.ttsRate ?? 1.0;
+  const remainingSec = Math.max(total - position, 0) / Math.max(rate, 0.1);
   // The full style keeps the 0.11.18 "elapsed · -remaining" string. The minimal
   // style shows the remaining time alone, compactly (#5310): elapsed is the
   // half nobody listens by, and dropping it stops the pair from being chopped
@@ -229,14 +230,16 @@ const TTSMiniPlayer = ({
   // timeline case so the two never read as different quantities.
   const chapterLabel =
     chapterRemainingSec !== null
-      ? _('{{time}} left in chapter', { time: formatPlaybackTime(chapterRemainingSec) })
+      ? _('{{time}} left in chapter', {
+          time: formatPlaybackTime(chapterRemainingSec / Math.max(rate, 0.1)),
+        })
       : '';
   const timeLabel = elapsedLabel ? `${elapsedLabel} · ${remainingLabel}` : chapterLabel;
   const compactLabel =
     hasTimeline && ready
       ? `-${formatCompactTime(remainingSec)}`
       : chapterRemainingSec !== null
-        ? `-${formatCompactTime(chapterRemainingSec)}`
+        ? `-${formatCompactTime(chapterRemainingSec / Math.max(rate, 0.1))}`
         : '';
   // A minimal-row transport button starts at its glyph (at least the 32px hit
   // target) and grows back to 4px a side as the row has room, so on a 360dp

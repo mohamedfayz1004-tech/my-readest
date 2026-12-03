@@ -2354,6 +2354,14 @@ export class TTSController extends EventTarget {
     if (!isPlaying) this.reapplyCurrentHighlight();
   }
 
+  async jumpToRange(range: Range) {
+    const sectionIndex = this.view.renderer?.primaryIndex ?? 0;
+    const cfi = this.view.getCFI(sectionIndex, range);
+    if (!cfi) return;
+    await this.view.goTo(cfi);
+    await this.#initTTSForSection(sectionIndex);
+  }
+
   async speak(ssml: string | Promise<string>, oneTime = false, oneTimeCallback?: () => void) {
     this.#syncSilentAudio();
     await this.initViewTTS();

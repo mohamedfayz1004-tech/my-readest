@@ -43,6 +43,7 @@ import { useBackgroundTexture } from '@/hooks/useBackgroundTexture';
 import { useAutoFocus } from '@/hooks/useAutoFocus';
 import { useTranslation } from '@/hooks/useTranslation';
 import { recognizePDFPage } from '@/services/ocr/OCRService';
+import { ttsSessionManager, asTTSController } from '@/services/tts/TTSSessionManager';
 import { TesseractJsProvider } from '@/services/ocr/TesseractJsProvider';
 import { OCRCache } from '@/services/ocr/indexedDBCache';
 import { OCRQueue } from '@/services/ocr/OCRQueue';
@@ -246,6 +247,7 @@ const FoliateViewer: React.FC<{
   const doubleClickDisabled = useRef(!!viewSettings?.disableDoubleClick);
   const [toastMessage, setToastMessage] = useState('');
   const [ocrStatus, setOcrStatus] = useState<{ text: string; error: boolean } | null>(null);
+  const lastOcrSection = useRef(0);
   const [loading, setLoading] = useState(false);
   const [navigating, setNavigating] = useState(false);
   const navSpinnerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -416,6 +418,7 @@ const FoliateViewer: React.FC<{
       current = new AbortController();
       const signal = current.signal;
       (doc as { __ocrSectionIndex?: number }).__ocrSectionIndex = sectionIndex;
+      lastOcrSection.current = sectionIndex;
       setOcrStatus({ text: `OCR p.${sectionIndex + 1} loading...`, error: false });
       const cached = await cache.get(bookKey, sectionIndex + 1);
       if (cached) {
@@ -1897,6 +1900,50 @@ const FoliateViewer: React.FC<{
     viewSettings?.showCurrentBatteryStatus,
   ]);
 
+  useEffect(() => {
+    const el = viewRef.current;
+    if (!el) return;
+    const jump = (x: number, y: number) => {
+      const doc = el.ownerDocument;
+      const range =
+        doc.caretRangeFromPoint?.(x, y) ??
+        (() => {
+          const index = doc.caretPositionFromPoint?.(x, y);
+          if (!index) return null;
+          const r = doc.createRange();
+          r.setStart(index.offsetNode, index.offset);
+          r.collapse(true);
+          return r;
+        })();
+      if (!range) return;
+      const controller = asTTSController(ttsSessionManager.getActiveSession()?.controller);
+      void controller?.jumpToRange(range);
+    };
+    const dbl = (event: MouseEvent) => jump(event.clientX, event.clientY);
+    let last = 0;
+    let lastX = 0;
+    let lastY = 0;
+    const touch = (event: TouchEvent) => {
+      const t = event.changedTouches[0];
+      if (!t) return;
+      const now = Date.now();
+      if (now - last < 300 && Math.hypot(t.clientX - lastX, t.clientY - lastY) < 25) {
+        jump(t.clientX, t.clientY);
+        last = 0;
+      } else {
+        last = now;
+        lastX = t.clientX;
+        lastY = t.clientY;
+      }
+    };
+    el.addEventListener('dblclick', dbl);
+    el.addEventListener('touchend', touch);
+    return () => {
+      el.removeEventListener('dblclick', dbl);
+      el.removeEventListener('touchend', touch);
+    };
+  }, [viewRef]);
+
   return (
     <>
       <ImageContextMenu bookKey={bookKey} />
@@ -1999,25 +2046,49 @@ const FoliateViewer: React.FC<{
           )}
         >
           {ocrStatus.text}
-          {ocrStatus.error ? null : (
-            <span className='ms-2 inline-flex gap-1'>
-              <button
-                type='button'
-                className='pointer-events-auto rounded bg-white/20 px-1'
-                onClick={() =>
-                  void (bookData?.book as { ocrStartBook?: () => Promise<void> })?.ocrStartBook?.()
-                }
-              >
-                Scan
-              </button>
-              <button
-                type='button'
-                className='pointer-events-auto rounded bg-white/20 px-1'
-                onClick={() => (bookData?.book as { ocrPause?: () => void })?.ocrPause?.()}
-              >
-                Pause
-              </button>
-            </span>
+          {ocrStatus.error ? (
+            <button
+              type='button'
+              className='pointer-events-auto ms-2 rounded bg-white/20 px-1'
+              onClick={() => {
+                const book = bookData?.book as
+                  | { ocrPage?: (i: number, d: Document) => Promise<boolean> }
+                  | undefined;
+                void book?.ocrPage?.(lastOcrSection.current, document);
+              }}
+            >
+              Retry
+            </button>
+          ) : (
+            <>
+              <span className='ms-2 inline-block h-2 w-2 animate-spin rounded-full border border-white border-t-transparent' />
+              <span className='mt-1 block h-0.5 w-full bg-white/20'>
+                <span
+                  className='block h-full bg-white'
+                  style={{ width: `${ocrStatus.text.match(/(\d+)%/)?.[1] ?? 0}%` }}
+                />
+              </span>
+              <span className='ms-2 inline-flex gap-1'>
+                <button
+                  type='button'
+                  className='pointer-events-auto rounded bg-white/20 px-1'
+                  onClick={() =>
+                    void (
+                      bookData?.book as { ocrStartBook?: () => Promise<void> }
+                    )?.ocrStartBook?.()
+                  }
+                >
+                  Scan
+                </button>
+                <button
+                  type='button'
+                  className='pointer-events-auto rounded bg-white/20 px-1'
+                  onClick={() => (bookData?.book as { ocrPause?: () => void })?.ocrPause?.()}
+                >
+                  Pause
+                </button>
+              </span>
+            </>
           )}
         </div>
       )}
