@@ -30,3 +30,23 @@ index 66af880..4bca17a 100644
      book.sections = Array.from({ length: pdf.numPages }).map((_, i) => ({
          id: i,
          load: async () => {
+diff --git a/tts.js b/tts.js
+index c656abb..648a352 100644
+--- a/tts.js
++++ b/tts.js
+@@ -213,6 +213,15 @@ const joinPDFLines = (doc, textLayer) => {
+ // aligns with node edges — this prevents the text walker from including
+ // text outside the sentence in word marks.
+ function* getPDFSentenceBlocks(doc, textLayer) {
++    // OCR-injected layers carry their own explicit spaces and <br> line breaks
++    // in exact reading order. Never re-sort them geometrically or rewrite their
++    // spacing; Tesseract/PDF word boxes have unreliable top values for Arabic.
++    if (textLayer.dataset?.ocrLayer === 'true') {
++        const range = doc.createRange()
++        range.selectNodeContents(textLayer)
++        if (!rangeIsEmpty(range)) yield range
++        return
++    }
+     joinPDFLines(doc, textLayer)
+     const collectNodes = () => {
+         const w = doc.createTreeWalker(textLayer, NodeFilter.SHOW_TEXT)
