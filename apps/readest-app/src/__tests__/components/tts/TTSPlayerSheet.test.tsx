@@ -262,7 +262,7 @@ describe('TTSPlayerSheet', () => {
     props.onGetVoiceId.mockReturnValue('ava');
     rerender(<TTSPlayerSheet {...props} clientsReady voiceId='ava' />);
     expect(await waitFor(() => screen.getByText('Ava'))).toBeTruthy();
-    expect(props.onGetVoices).toHaveBeenCalledTimes(2);
+    expect(props.onGetVoices).toHaveBeenCalledTimes(4);
     expect((screen.getByLabelText('Previous Paragraph') as HTMLButtonElement).disabled).toBe(false);
   });
 
@@ -682,14 +682,15 @@ describe('TTSPlayerSheet', () => {
     expect(onGetLyrics).not.toHaveBeenCalled();
   });
 
-  test('the speed caption pads and truncates like its sibling captions', () => {
-    // 'Geschwindigkeit' (de) overflows the compact button edge-to-edge
-    // without the max-w-full/truncate/px-1 combo the other captions use.
+  test('the speed caption sits on its own subtle line without wrapping', () => {
+    // The WPM estimate is a secondary caption below the speed value, never
+    // inline on the narrow mobile row.
     render(<TTSPlayerSheet {...makeProps()} />);
-    const caption = screen.getByText('Speed');
-    expect(caption.className).toContain('max-w-full');
-    expect(caption.className).toContain('truncate');
-    expect(caption.className).toContain('px-1');
+    const caption = screen.getByText('~165 WPM');
+    expect(caption.className).toContain('text-[11px]');
+    expect(caption.className).toContain('opacity-65');
+    expect(caption.className).toContain('tabular-nums');
+    expect(caption.className).toContain('whitespace-nowrap');
   });
 
   test('speed button drills into the ruler and releasing a drag persists the rate', () => {
@@ -745,7 +746,7 @@ describe('TTSPlayerSheet', () => {
         id: 'xunfei',
         name: 'Xunfei Speech',
         engine: 'xunfei-tts',
-        voices: [{ id: 'aseng', name: 'Aseng', lang: 'zh-CN', disabled: false }],
+        voices: [{ id: 'aseng', name: 'Aseng', lang: 'ar', disabled: false }],
       },
     ];
     render(
@@ -769,7 +770,7 @@ describe('TTSPlayerSheet', () => {
         id: 'xunfei',
         name: 'Xunfei Speech',
         engine: 'xunfei-tts',
-        voices: [{ id: 'aseng', name: 'Aseng', lang: 'zh-CN', disabled: false }],
+        voices: [{ id: 'aseng', name: 'Aseng', lang: 'ar', disabled: false }],
       },
     ];
     render(
@@ -796,7 +797,7 @@ describe('TTSPlayerSheet', () => {
         id: 'xunfei',
         name: 'Xunfei Speech',
         engine: 'xunfei-tts',
-        voices: [{ id: 'aseng', name: 'Aseng', lang: 'zh-CN', disabled: false }],
+        voices: [{ id: 'aseng', name: 'Aseng', lang: 'ar', disabled: false }],
       },
     ];
     render(
@@ -836,7 +837,7 @@ describe('TTSPlayerSheet', () => {
         id: 'custom',
         name: 'My Service',
         engine: 'custom-tts',
-        voices: [{ id: 'aseng', name: 'Aseng', lang: 'zh-CN', disabled: false }],
+        voices: [{ id: 'aseng', name: 'Aseng', lang: 'ar', disabled: false }],
       },
       {
         id: 'maleonly',
@@ -999,7 +1000,7 @@ describe('TTSPlayerSheet', () => {
           {
             id: 'omnivoice:xiaoyu',
             name: 'Xiaoyu',
-            lang: 'zh-CN',
+            lang: 'ar',
             tier: 'pro' as const,
             disabled: true,
           },
@@ -1043,8 +1044,8 @@ describe('TTSPlayerSheet', () => {
         literalName: true,
         engine: 'custom-tts',
         voices: [
-          { id: 's1:cherry', name: 'Cherry', lang: 'mul', literalName: true },
-          { id: 'cherry', name: 'Cherry', lang: 'mul' },
+          { id: 's1:cherry', name: 'Cherry', lang: 'en', literalName: true },
+          { id: 'cherry', name: 'Cherry', lang: 'en' },
         ],
       },
     ];

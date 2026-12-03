@@ -349,7 +349,27 @@ const TTSPlayerSheet = ({
     // language changed) must not overwrite its result.
     let current = true;
     const fetchVoices = async () => {
-      const groups = await onGetVoices(ttsLang);
+      // Always show Arabic and English together, regardless of the book's
+      // detected language, and drop empty groups so no language header is
+      // left behind with no voices under it.
+      const [arabic, english] = await Promise.all([onGetVoices('ar'), onGetVoices('en')]);
+      const merged = new Map<string, TTSVoicesGroup>();
+      for (const group of [...arabic, ...english]) {
+        const key = sectionKey(group);
+        const existing = merged.get(key);
+        if (existing) {
+          const ids = new Set(existing.voices.map((voice) => voice.id));
+          existing.voices.push(...group.voices.filter((voice) => !ids.has(voice.id)));
+        } else {
+          merged.set(key, { ...group, voices: [...group.voices] });
+        }
+      }
+      const groups = [...merged.values()]
+        .map((group) => ({
+          ...group,
+          voices: group.voices.filter((voice) => /^(ar|en)(-|$)/.test(voice.lang)),
+        }))
+        .filter((group) => group.voices.length > 0);
       if (current) setVoiceGroups(groups);
     };
     fetchVoices();
