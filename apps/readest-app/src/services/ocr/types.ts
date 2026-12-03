@@ -117,6 +117,12 @@ export interface TextLayerProfile {
   orderScore: number;
   /** Fraction of non-white pixels in the 64px thumbnail render. */
   inkRatio: number;
+  /** Fraction of Arabic presentation-form code points (broken PDF layer). */
+  presentationFormsRatio: number;
+  /** Mean token length for Arabic-script tokens (missing-space detector). */
+  arabicAvgTokenLength: number;
+  /** Fraction of Arabic item pairs laid out left-to-right (visual order). */
+  arabicLtrRunRatio: number;
   class: TextLayerClass;
 }
 

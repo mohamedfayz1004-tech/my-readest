@@ -9,7 +9,7 @@ import type { TextLayerClass, TextLayerItem, TextLayerProfile } from './types';
 
 /** Versioned thresholds. Bump `version` when any default changes. */
 export const TEXT_LAYER_THRESHOLDS = {
-  version: 1,
+  version: 2,
   emptyCharCount: 20,
   replacementRatio: 0.05,
   controlRatio: 0.1,
@@ -18,12 +18,17 @@ export const TEXT_LAYER_THRESHOLDS = {
   sparseWordCount: 15,
   sparseInkRatio: 0.02,
   misorderedScore: 0.6,
+  presentationFormsRatio: 0.15,
+  arabicAvgTokenLength: 14,
+  arabicLtrRunRatio: 0.6,
 } as const;
 
 const LETTER = /\p{L}/gu;
 const ALNUM = /[\p{L}\p{N}]/gu;
 const CONTROL = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
 const WHITESPACE = /\s/gu;
+const PRESENTATION_FORMS = /[\uFB50-\uFDFF\uFE70-\uFEFF]/gu;
+const ARABIC_TOKEN = /\p{Script=Arabic}/u;
 
 const SCRIPT_PATTERNS = {
   arabic: /\p{Script=Arabic}/gu,
@@ -94,13 +99,33 @@ export const orderScore = (items: TextLayerItem[]): number => {
   return 1 - (2 * inversions) / pairs;
 };
 
+/** Fraction of same-line Arabic item pairs whose x increases (visual LTR). */
+export const arabicLtrRunRatio = (items: TextLayerItem[]): number => {
+  const arabic = items.filter((item) => ARABIC_TOKEN.test(item.str));
+  if (arabic.length < 2) return 0;
+  let pairs = 0;
+  let ltr = 0;
+  for (let i = 0; i < arabic.length; i++) {
+    for (let j = i + 1; j < arabic.length; j++) {
+      const a = arabic[i]!;
+      const b = arabic[j]!;
+      if (Math.abs(a.y - b.y) > Math.max(a.height, b.height)) continue;
+      pairs++;
+      if (b.x > a.x) ltr++;
+    }
+  }
+  return pairs === 0 ? 0 : ltr / pairs;
+};
+
 export const classifyTextLayer = (profile: Omit<TextLayerProfile, 'class'>): TextLayerClass => {
   const t = TEXT_LAYER_THRESHOLDS;
   if (profile.itemCount === 0 || profile.charCount < t.emptyCharCount) return 'empty';
   if (
     profile.replacementRatio > t.replacementRatio ||
     profile.controlRatio > t.controlRatio ||
-    profile.alnumRatio < t.alnumRatio
+    profile.alnumRatio < t.alnumRatio ||
+    profile.presentationFormsRatio > t.presentationFormsRatio ||
+    profile.arabicAvgTokenLength > t.arabicAvgTokenLength
   ) {
     return 'corrupted';
   }
@@ -110,7 +135,8 @@ export const classifyTextLayer = (profile: Omit<TextLayerProfile, 'class'>): Tex
   ) {
     return 'sparse';
   }
-  if (profile.orderScore < t.misorderedScore) return 'misordered';
+  if (profile.orderScore < t.misorderedScore || profile.arabicLtrRunRatio > t.arabicLtrRunRatio)
+    return 'misordered';
   return 'usable';
 };
 
@@ -140,6 +166,13 @@ export const profileTextLayer = (input: ProfileInput): TextLayerProfile => {
     x1: item.x + item.width,
     y1: item.y + item.height,
   }));
+  const arabicTokens = text
+    .split(WHITESPACE)
+    .filter((word) => word.length > 0 && ARABIC_TOKEN.test(word));
+  const arabicAvgTokenLength =
+    arabicTokens.length === 0
+      ? 0
+      : arabicTokens.reduce((sum, word) => sum + word.length, 0) / arabicTokens.length;
   const base = {
     itemCount: items.length,
     charCount,
@@ -151,6 +184,9 @@ export const profileTextLayer = (input: ProfileInput): TextLayerProfile => {
     bboxCoverage: unionArea(boxes) / area,
     orderScore: orderScore(items),
     inkRatio,
+    presentationFormsRatio: charCount === 0 ? 0 : countChars(text, PRESENTATION_FORMS) / charCount,
+    arabicAvgTokenLength,
+    arabicLtrRunRatio: arabicLtrRunRatio(items),
   };
   return { ...base, class: classifyTextLayer(base) };
 };

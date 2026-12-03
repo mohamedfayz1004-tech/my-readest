@@ -61,11 +61,10 @@ const makeSpan = (
   word: OCRWord,
   box: OCRBBox,
   lang: 'ar' | 'en',
-  trailingSpace: boolean,
 ): HTMLSpanElement => {
   const span = doc.createElement('span');
   span.className = 'ocr-word';
-  span.textContent = trailingSpace ? `${word.text} ` : word.text;
+  span.textContent = word.text;
   span.dir = word.dir;
   span.lang = lang;
   span.dataset['ocrWord'] = '';
@@ -151,7 +150,8 @@ export const buildOCRFragment = (
     const box = pdfBoxToDisplay(displayViewport, pdfBox);
     const next = ordered[position + 1];
     const last = position === ordered.length - 1;
-    fragment.appendChild(makeSpan(doc, word, box, lang, !last));
+    fragment.appendChild(makeSpan(doc, word, box, lang));
+    if (!last) fragment.appendChild(doc.createTextNode(' '));
     if (
       !last &&
       next &&

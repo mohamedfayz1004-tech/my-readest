@@ -55,10 +55,16 @@ beforeEach(() => {
 describe('textLayer', () => {
   it('builds spans with a trailing space and no fixed width', () => {
     const doc = document.implementation.createHTMLDocument('t');
-    const fragment = buildOCRFragment(doc, outcome([word(0, 'Hello', 0, 'latin'), word(1, 'world', 1, 'latin')]), boxes, viewport);
+    const fragment = buildOCRFragment(
+      doc,
+      outcome([word(0, 'Hello', 0, 'latin'), word(1, 'world', 1, 'latin')]),
+      boxes,
+      viewport,
+    );
     const spans = fragment.querySelectorAll('span');
     expect(spans).toHaveLength(2);
-    expect(spans[0]!.textContent).toBe('Hello ');
+    expect(spans[0]!.textContent).toBe('Hello');
+    expect(fragment.textContent).toBe('Hello world');
     expect(spans[0]!.style.width).toBe('');
     expect(spans[0]!.style.transform).toContain('scaleX');
     expect(fragment.querySelector('br')).not.toBeNull();
@@ -66,7 +72,12 @@ describe('textLayer', () => {
 
   it('sets rtl and lang for Arabic words', () => {
     const doc = document.implementation.createHTMLDocument('t');
-    const fragment = buildOCRFragment(doc, outcome([word(0, 'مرحبا', 0, 'arabic')]), [boxes[0]!], viewport);
+    const fragment = buildOCRFragment(
+      doc,
+      outcome([word(0, 'مرحبا', 0, 'arabic')]),
+      [boxes[0]!],
+      viewport,
+    );
     const span = fragment.querySelector('span')!;
     expect(span.dir).toBe('rtl');
     expect(span.lang).toBe('ar');

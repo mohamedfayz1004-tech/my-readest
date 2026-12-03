@@ -121,7 +121,46 @@ describe('geometry helpers', () => {
         bboxCoverage: 0,
         orderScore: 1,
         inkRatio: 0,
+        presentationFormsRatio: 0,
+        arabicAvgTokenLength: 0,
+        arabicLtrRunRatio: 0,
       }),
     ).toBe('empty');
+  });
+
+  it('classifies Arabic presentation forms as corrupted', () => {
+    const base = {
+      itemCount: 5,
+      charCount: 100,
+      wordCount: 5,
+      alnumRatio: 1,
+      replacementRatio: 0,
+      controlRatio: 0,
+      scriptFrac: 1,
+      bboxCoverage: 1,
+      orderScore: 1,
+      inkRatio: 0.1,
+      arabicAvgTokenLength: 5,
+      arabicLtrRunRatio: 0,
+    };
+    expect(classifyTextLayer({ ...base, presentationFormsRatio: 0.2 })).toBe('corrupted');
+  });
+
+  it('classifies visual LTR Arabic runs as misordered', () => {
+    const base = {
+      itemCount: 5,
+      charCount: 100,
+      wordCount: 20,
+      alnumRatio: 1,
+      replacementRatio: 0,
+      controlRatio: 0,
+      scriptFrac: 1,
+      bboxCoverage: 1,
+      orderScore: 1,
+      inkRatio: 0.1,
+      presentationFormsRatio: 0,
+      arabicAvgTokenLength: 5,
+    };
+    expect(classifyTextLayer({ ...base, arabicLtrRunRatio: 0.8 })).toBe('misordered');
   });
 });
