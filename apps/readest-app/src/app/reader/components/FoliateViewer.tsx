@@ -44,6 +44,7 @@ import { useAutoFocus } from '@/hooks/useAutoFocus';
 import { useTranslation } from '@/hooks/useTranslation';
 import { recognizePDFPage } from '@/services/ocr/OCRService';
 import { ttsSessionManager, asTTSController } from '@/services/tts/TTSSessionManager';
+import { findContentAtPoint } from '../utils/crossDocSelection';
 import { TesseractJsProvider } from '@/services/ocr/TesseractJsProvider';
 import { OCRCache } from '@/services/ocr/indexedDBCache';
 import { OCRQueue } from '@/services/ocr/OCRQueue';
@@ -2010,6 +2011,30 @@ const FoliateViewer: React.FC<{
       const controller = asTTSController(ttsSessionManager.getActiveSession()?.controller);
       void controller?.jumpToRange(range);
     };
+    // Touch and mouse double-clicks inside a section iframe never reach this
+    // document, so use Readest's own `iframe-double-click` message (the same
+    // one that selects the word) and resolve the section under the point.
+    const onDoubleClickMessage = (msg: MessageEvent) => {
+      const data = msg.data;
+      if (!data || data.bookKey !== bookKey || data.type !== 'iframe-double-click') return;
+      const contents = el.renderer?.getContents?.() ?? [];
+      const content = findContentAtPoint(contents, { x: data.windowX, y: data.windowY });
+      if (!content) return;
+      const { doc } = content;
+      const range =
+        doc.caretRangeFromPoint?.(data.clientX, data.clientY) ??
+        (() => {
+          const index = doc.caretPositionFromPoint?.(data.clientX, data.clientY);
+          if (!index) return null;
+          const r = doc.createRange();
+          r.setStart(index.offsetNode, index.offset);
+          r.collapse(true);
+          return r;
+        })();
+      if (!range) return;
+      const controller = asTTSController(ttsSessionManager.getActiveSession()?.controller);
+      void controller?.jumpToRange(range);
+    };
     const dbl = (event: MouseEvent) => jump(event.clientX, event.clientY);
     let last = 0;
     let lastX = 0;
@@ -2029,11 +2054,13 @@ const FoliateViewer: React.FC<{
     };
     el.addEventListener('dblclick', dbl);
     el.addEventListener('touchend', touch);
+    window.addEventListener('message', onDoubleClickMessage);
     return () => {
       el.removeEventListener('dblclick', dbl);
       el.removeEventListener('touchend', touch);
+      window.removeEventListener('message', onDoubleClickMessage);
     };
-  }, [viewRef]);
+  }, [bookKey, viewRef]);
 
   return (
     <>
