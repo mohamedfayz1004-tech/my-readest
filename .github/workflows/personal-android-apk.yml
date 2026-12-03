@@ -19,6 +19,11 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h
+
       - name: apply foliate-js OCR hook patch
         run: |
           cd packages/foliate-js
@@ -71,6 +76,7 @@ jobs:
       - name: build debug APK (arm64)
         env:
           NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+          CARGO_PROFILE_DEV_DEBUG: 0
         run: |
           cd apps/readest-app
           rm -rf src-tauri/gen/android
