@@ -281,6 +281,11 @@ export class TTSSessionManager extends EventTarget {
     this.#sleepFiresAt = Date.now() + seconds * 1000;
     this.#sleepTimer = setTimeout(() => {
       this.#sleepTimer = null;
+      // Let the reader pause whole-book background OCR so a sleeping phone
+      // does not keep scanning pages and draining battery.
+      eventDispatcher.dispatch('tts-sleep-timeout', {
+        bookKey: this.#session?.bookKey,
+      });
       void this.stopActive('timeout');
     }, seconds * 1000);
   }

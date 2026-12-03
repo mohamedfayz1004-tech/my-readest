@@ -72,4 +72,60 @@ export class OCRCache {
       tx.onerror = () => resolve();
     });
   }
+
+  async getBookCacheStats(bookHash: string): Promise<{ pages: number; bytes: number }> {
+    const prefix = `${bookHash}:`;
+    const db = await this.#open();
+    if (!db) {
+      let pages = 0;
+      let bytes = 0;
+      for (const [key, entry] of this.#memory) {
+        if (key.startsWith(prefix)) {
+          pages++;
+          bytes += JSON.stringify(entry).length;
+        }
+      }
+      return { pages, bytes };
+    }
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE, 'readonly');
+      const request = tx.objectStore(STORE).openCursor();
+      let pages = 0;
+      let bytes = 0;
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) {
+          resolve({ pages, bytes });
+          return;
+        }
+        if (String(cursor.key).startsWith(prefix)) {
+          pages++;
+          bytes += JSON.stringify(cursor.value).length;
+        }
+        cursor.continue();
+      };
+      request.onerror = () => resolve({ pages, bytes });
+    });
+  }
+
+  async clearBookCache(bookHash: string): Promise<void> {
+    const prefix = `${bookHash}:`;
+    for (const key of [...this.#memory.keys()]) {
+      if (key.startsWith(prefix)) this.#memory.delete(key);
+    }
+    const db = await this.#open();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      const request = tx.objectStore(STORE).openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        if (String(cursor.key).startsWith(prefix)) cursor.delete();
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  }
 }

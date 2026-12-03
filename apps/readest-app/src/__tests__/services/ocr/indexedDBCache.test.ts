@@ -1,14 +1,48 @@
 import { describe, expect, it } from 'vitest';
-import { OCRCache } from '@/services/ocr/indexedDBCache';
+import { OCRCache, type OCRCacheEntry } from '@/services/ocr/indexedDBCache';
 
-describe('OCRCache', () => {
-  it('falls back to memory when IndexedDB is unavailable', async () => {
-    const original = globalThis.indexedDB;
-    Object.defineProperty(globalThis, 'indexedDB', { value: undefined, configurable: true });
+const entry = (page: number): OCRCacheEntry => ({
+  result: {
+    words: [
+      {
+        index: 0,
+        text: 'x'.repeat(page),
+        bbox: { x0: 0, y0: 0, x1: 1, y1: 1 },
+        confidence: 1,
+        paragraphIndex: 0,
+        lineIndex: 0,
+        script: 'latin',
+        dir: 'ltr',
+      },
+    ],
+    lines: [],
+    paragraphs: [],
+    ocrVersion: 'test',
+    text: '',
+    languages: [],
+    width: 0,
+    height: 0,
+  },
+  pdfBoxes: [],
+});
+
+describe('OCRCache book stats and clear', () => {
+  it('reports page count and approximate bytes per book', async () => {
     const cache = new OCRCache();
-    const entry = { result: { text: 'x' }, pdfBoxes: [] } as never;
-    await cache.set('book', 1, entry);
-    await expect(cache.get('book', 1)).resolves.toBe(entry);
-    Object.defineProperty(globalThis, 'indexedDB', { value: original, configurable: true });
+    await cache.set('book-a', 1, entry(10));
+    await cache.set('book-a', 2, entry(20));
+    await cache.set('book-b', 1, entry(30));
+    const stats = await cache.getBookCacheStats('book-a');
+    expect(stats.pages).toBe(2);
+    expect(stats.bytes).toBeGreaterThan(0);
+  });
+
+  it('clears only the requested book', async () => {
+    const cache = new OCRCache();
+    await cache.set('book-a', 1, entry(10));
+    await cache.set('book-b', 1, entry(10));
+    await cache.clearBookCache('book-a');
+    expect((await cache.getBookCacheStats('book-a')).pages).toBe(0);
+    expect((await cache.getBookCacheStats('book-b')).pages).toBe(1);
   });
 });

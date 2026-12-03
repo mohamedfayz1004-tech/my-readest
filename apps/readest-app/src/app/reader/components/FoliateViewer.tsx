@@ -253,6 +253,15 @@ const FoliateViewer: React.FC<{
   } | null>(null);
   const lastOcrSection = useRef(0);
   const ocrReadyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [ocrCacheInfo, setOcrCacheInfo] = useState<{ pages: number; bytes: number } | null>(null);
+  const ocrVisible = ocrStatus !== null;
+  useEffect(() => {
+    if (!ocrVisible) return;
+    const book = bookData?.book as
+      | { ocrCacheStats?: () => Promise<{ pages: number; bytes: number }> }
+      | undefined;
+    void book?.ocrCacheStats?.().then((stats) => stats && setOcrCacheInfo(stats));
+  }, [ocrVisible, bookData?.book]);
   const [loading, setLoading] = useState(false);
   const [navigating, setNavigating] = useState(false);
   const navSpinnerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -318,6 +327,8 @@ const FoliateViewer: React.FC<{
       ocrStartBook?: () => Promise<void>;
       ocrAutoInject?: (doc: Document) => Promise<void>;
       ocrStats?: () => { pages: number; words: number };
+      ocrCacheStats?: () => Promise<{ pages: number; bytes: number }>;
+      ocrClearCache?: () => Promise<void>;
       getPDFPage?: (index: number) => Promise<unknown>;
       primaryLanguage?: string;
     } | null;
@@ -331,6 +342,10 @@ const FoliateViewer: React.FC<{
     const provider = new TesseractJsProvider();
     const cache = new OCRCache();
     const queue = new OCRQueue();
+    const marginaliaOptions = {
+      skipMarginalia:
+        (viewSettings as { ocrSkipMarginalia?: boolean } | undefined)?.ocrSkipMarginalia !== false,
+    };
     let current = new AbortController();
     let ocrPages = 0;
     let ocrWords = 0;
@@ -369,10 +384,10 @@ const FoliateViewer: React.FC<{
           scale: 1,
           rotation: 0,
         });
-      const ok = injectOCRSpans(doc, outcome, pdfBoxes, displayViewport);
+      const ok = injectOCRSpans(doc, outcome, pdfBoxes, displayViewport, marginaliaOptions);
       if (ok) {
         (doc as { __ocrRerender?: (vp: never) => void }).__ocrRerender = (vp) => {
-          injectOCRSpans(doc, outcome, pdfBoxes, vp);
+          injectOCRSpans(doc, outcome, pdfBoxes, vp, marginaliaOptions);
         };
         await cache.set(bookKey, sectionIndex + 1, { result: outcome.result!, pdfBoxes });
         ocrPages += 1;
@@ -405,6 +420,18 @@ const FoliateViewer: React.FC<{
 
     book.ocrCancel = () => current.abort();
     book.ocrStats = () => ({ pages: ocrPages, words: ocrWords });
+    book.ocrCacheStats = () => cache.getBookCacheStats(bookKey);
+    book.ocrClearCache = async () => {
+      await cache.clearBookCache(bookKey);
+      ocrPages = 0;
+      ocrWords = 0;
+      setOcrStatus({ text: 'OCR cache cleared', error: false, progress: 0 });
+    };
+    const onSleepTimeout = () => {
+      queue.pause();
+      setOcrStatus({ text: 'OCR paused (sleep timer)', error: false, progress: 0 });
+    };
+    eventDispatcher.on('tts-sleep-timeout', onSleepTimeout);
     book.ocrPause = () => queue.pause();
     book.ocrResume = () => queue.resume();
     book.ocrAutoInject = async (doc: Document) => {
@@ -424,6 +451,7 @@ const FoliateViewer: React.FC<{
         { source: 'ocr', profile: { class: 'empty' } as never, result: entry.result },
         entry.pdfBoxes,
         vp,
+        marginaliaOptions,
       );
     };
     book.ocrPage = async (sectionIndex, doc) => {
@@ -453,6 +481,7 @@ const FoliateViewer: React.FC<{
           { source: 'ocr', profile: { class: 'empty' } as never, result: cached.result },
           cached.pdfBoxes,
           vp,
+          marginaliaOptions,
         );
       }
       return new Promise<boolean>((resolve) => {
@@ -519,6 +548,7 @@ const FoliateViewer: React.FC<{
 
     return () => {
       current.abort();
+      eventDispatcher.off('tts-sleep-timeout', onSleepTimeout);
       if (ocrReadyTimer.current) clearTimeout(ocrReadyTimer.current);
       provider.terminate();
       book.ocrPage = undefined;
@@ -528,6 +558,8 @@ const FoliateViewer: React.FC<{
       book.ocrStartBook = undefined;
       book.ocrAutoInject = undefined;
       book.ocrStats = undefined;
+      book.ocrCacheStats = undefined;
+      book.ocrClearCache = undefined;
     };
   }, [bookData?.book, bookData?.bookDoc, bookKey, viewSettings]);
 
@@ -2082,6 +2114,11 @@ const FoliateViewer: React.FC<{
           )}
         >
           {ocrStatus.text}
+          {ocrCacheInfo && ocrCacheInfo.pages > 0 && (
+            <span className='ms-2 opacity-70'>
+              {ocrCacheInfo.pages} pages · {(ocrCacheInfo.bytes / (1024 * 1024)).toFixed(1)} MB
+            </span>
+          )}
           {ocrStatus.error ? (
             <button
               type='button'
@@ -2132,6 +2169,17 @@ const FoliateViewer: React.FC<{
                   }}
                 >
                   Cancel
+                </button>
+                <button
+                  type='button'
+                  className='pointer-events-auto rounded bg-white/20 px-1'
+                  onClick={() =>
+                    void (
+                      bookData?.book as { ocrClearCache?: () => Promise<void> }
+                    )?.ocrClearCache?.()
+                  }
+                >
+                  Clear cache
                 </button>
               </span>
             </>

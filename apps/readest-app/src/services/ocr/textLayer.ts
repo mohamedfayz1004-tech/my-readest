@@ -56,11 +56,56 @@ const measureTextWidth = (text: string, fontSize: number): number => {
 const clampScaleX = (value: number): number =>
   Number.isFinite(value) ? Math.min(MAX_SCALE_X, Math.max(MIN_SCALE_X, value)) : 1;
 
+/** Page-number-like line: optional brackets/dashes around Arabic or Western digits. */
+const PAGE_NUMBER_RE = /^[\s\-–—()[\]{}<>]*[0-9٠-٩\u0660-\u0669]+[\s\-–—()[\]{}<>]*$/;
+
+export interface MarginaliaOptions {
+  /** Fraction of page height treated as the running header/footer band. */
+  marginRatio?: number;
+  /** Maximum words in a short running title inside the margin band. */
+  maxShortLineWords?: number;
+}
+
+/**
+ * Whether a line is running header/footer marginalia: it sits in the top or
+ * bottom margin band AND is either a page number or a short running title.
+ * The main body is never dropped, so sentence flow across pages stays intact.
+ */
+export const isMarginaliaLine = (
+  words: readonly OCRWord[],
+  boxes: readonly OCRBBox[],
+  pageHeight: number,
+  options: MarginaliaOptions = {},
+): boolean => {
+  if (!words.length || pageHeight <= 0) return false;
+  const marginRatio = options.marginRatio ?? 0.07;
+  const maxShortLineWords = options.maxShortLineWords ?? 8;
+  const margin = pageHeight * marginRatio;
+  let top = Infinity;
+  let bottom = -Infinity;
+  for (let i = 0; i < words.length; i++) {
+    const box = boxes[i];
+    if (!box) continue;
+    top = Math.min(top, box.y0);
+    bottom = Math.max(bottom, box.y1);
+  }
+  if (!Number.isFinite(top) || !Number.isFinite(bottom)) return false;
+  const center = (top + bottom) / 2;
+  if (center > margin && center < pageHeight - margin) return false;
+  const text = words
+    .map((word) => word.text)
+    .join(' ')
+    .trim();
+  if (PAGE_NUMBER_RE.test(text)) return true;
+  return words.length <= maxShortLineWords && text.length <= 80;
+};
+
 const makeSpan = (
   doc: Document,
   word: OCRWord,
   box: OCRBBox,
   lang: 'ar' | 'en',
+  marginal = false,
 ): HTMLSpanElement => {
   const span = doc.createElement('span');
   span.className = 'ocr-word';
@@ -69,6 +114,10 @@ const makeSpan = (
   span.lang = lang;
   span.dataset['ocrWord'] = '';
   span.dataset['ocrBbox'] = JSON.stringify(box);
+  if (marginal) {
+    span.dataset['ocrMarginalia'] = 'true';
+    span.setAttribute('aria-hidden', 'true');
+  }
 
   const height = Math.max(1, box.y1 - box.y0);
   const width = Math.max(0, box.x1 - box.x0);
@@ -138,6 +187,7 @@ export const buildOCRFragment = (
   outcome: OCRPageOutcome,
   pdfBoxes: readonly OCRBBox[],
   displayViewport: ViewportLike,
+  options: MarginaliaOptions & { skipMarginalia?: boolean } = {},
 ): DocumentFragment => {
   const fragment = doc.createDocumentFragment();
   const words = outcome.result?.words ?? [];
@@ -145,12 +195,31 @@ export const buildOCRFragment = (
 
   const lang = dominantLang(words);
   const ordered = orderLineWords(words.map((word, i) => ({ word, box: pdfBoxes[i]! })));
+  const displayBoxes = ordered.map(({ box }) => pdfBoxToDisplay(displayViewport, box));
+  const skipMarginalia = options.skipMarginalia ?? true;
+  const marginalLines = new Set<number>();
+  if (skipMarginalia) {
+    const lines = new Map<number, number[]>();
+    ordered.forEach((entry, i) => {
+      const indices = lines.get(entry.word.lineIndex);
+      if (indices) indices.push(i);
+      else lines.set(entry.word.lineIndex, [i]);
+    });
+    for (const indices of lines.values()) {
+      const lineWords = indices.map((i) => ordered[i]!.word);
+      const lineBoxes = indices.map((i) => displayBoxes[i]!);
+      if (isMarginaliaLine(lineWords, lineBoxes, displayViewport.height, options)) {
+        for (const i of indices) marginalLines.add(ordered[i]!.word.lineIndex);
+      }
+    }
+  }
+
   for (let position = 0; position < ordered.length; position++) {
-    const { word, box: pdfBox } = ordered[position]!;
-    const box = pdfBoxToDisplay(displayViewport, pdfBox);
+    const { word } = ordered[position]!;
+    const box = displayBoxes[position]!;
     const next = ordered[position + 1];
     const last = position === ordered.length - 1;
-    fragment.appendChild(makeSpan(doc, word, box, lang));
+    fragment.appendChild(makeSpan(doc, word, box, lang, marginalLines.has(word.lineIndex)));
     if (!last) fragment.appendChild(doc.createTextNode(' '));
     if (
       !last &&
@@ -169,10 +238,11 @@ export const injectOCRSpans = (
   outcome: OCRPageOutcome,
   pdfBoxes: readonly OCRBBox[],
   displayViewport: ViewportLike,
+  options: MarginaliaOptions & { skipMarginalia?: boolean } = {},
 ): boolean => {
   const layer = doc.querySelector('.textLayer');
   if (!layer || outcome.source !== 'ocr' || !outcome.result?.words.length) return false;
-  const fragment = buildOCRFragment(doc, outcome, pdfBoxes, displayViewport);
+  const fragment = buildOCRFragment(doc, outcome, pdfBoxes, displayViewport, options);
   if (!fragment.childNodes.length) return false;
   const lang = dominantLang(outcome.result.words);
   layer.replaceChildren(fragment);

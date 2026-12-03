@@ -16,6 +16,9 @@ export const createTTSNodeFilter = () => {
       'duokan-footnote-content',
       'duokan-footnote-item',
     ],
+    // OCR running headers/footers/page numbers are marked marginalia and
+    // hidden from assistive tech; keep them out of narration too.
+    attributes: ['aria-hidden', 'data-ocr-marginalia'],
     attributeTokens: [
       {
         tag: 'aside',
