@@ -153,9 +153,12 @@ const SEEK_PREVIEW_KEY = 'tts-seek-preview';
 // The A-B repeat span, tinted under the spoken highlight.
 const LOOP_KEY = 'tts-loop';
 const LOOP_TINT_OPACITY = '0.12';
-// In word mode, the sounding sentence tinted under the spoken word.
+// In word mode, the sounding sentence tinted under the spoken word. Kept
+// deliberately faint: it is a locator band, while the word mark carries the
+// contrast. The color itself comes from the active theme, so the pair stays
+// readable in light, dark and high-contrast modes.
 const SENTENCE_KEY = 'tts-sentence';
-const SENTENCE_TINT_OPACITY = '0.2';
+const SENTENCE_TINT_OPACITY = '0.14';
 
 // Hook-supplied callbacks rebound on view attach: the constructor-captured
 // closures belong to whichever reader hook created the controller and die

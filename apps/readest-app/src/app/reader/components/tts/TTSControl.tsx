@@ -124,7 +124,7 @@ const TTSControl: React.FC<TTSControlProps> = ({ bookKey, gridInsets }) => {
               safeAreaInsets?.top ? 'h-11' : 'h-9',
             )}
           >
-            {_('Back to Read Aloud')}
+            {_('Return to reading')}
           </button>
         </div>
       )}

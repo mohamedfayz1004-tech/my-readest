@@ -52,7 +52,7 @@ const TickRuler = ({
   // A mark hides when the bright value label would overlap it: within 8% of
   // the range, compared in step units so float error can't hide the mark one
   // step too early (2.0 - 1.8 is 0.1999...).
-  const hideSteps = Math.round((range * 0.08) / step);
+  const hideSteps = Math.round((range * 0.04) / step);
   const isMark = (tick: number) =>
     marks.some((m) => Math.round(m * 100) === Math.round(tick * 100));
 

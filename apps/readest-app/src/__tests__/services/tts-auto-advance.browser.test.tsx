@@ -27,7 +27,7 @@ import type { Overlayer } from 'foliate-js/overlayer.js';
 // <foliate-view> renders Alice and lays out pages, the real TTSController
 // walks the real `view.tts` over the real document, and the real
 // `useTTSControl` hook (with the real Zustand stores) drives the page turn
-// and the "Back to Read Aloud" badge. The client is the single seam — the
+// and the "Return to reading" badge. The client is the single seam — the
 // thing that would otherwise talk to a speech engine / network.
 //
 // The controller's #speak() loop only inspects the event `code`: when the
@@ -524,7 +524,7 @@ describe('TTS from a saved sentence that opens with a dialogue quote', () => {
 });
 
 describe('TTS auto-advance across a chapter boundary (browser e2e)', () => {
-  it('reads from the last paragraph of Ch4 into Ch5, turns the page, and shows no "Back to Read Aloud" badge', async () => {
+  it('reads from the last paragraph of Ch4 into Ch5, turns the page, and shows no "Return to reading" badge', async () => {
     const viewSettings: ViewSettings = {
       ...getDefaultViewSettings({
         fs: {} as FileSystem,
@@ -592,7 +592,7 @@ describe('TTS auto-advance across a chapter boundary (browser e2e)', () => {
     expect(ttsLocation).toBeTruthy();
     expect(view.resolveCFI(ttsLocation!).index).toBe(CH5_SECTION_INDEX);
 
-    // 3. No "Back to Read Aloud" badge — the TTS location is already in view,
+    // 3. No "Return to reading" badge — the TTS location is already in view,
     //    so the gating flag is false now and never flipped true while crossing.
     expect(result.current.showBackToCurrentTTSLocation).toBe(false);
     expect(badgeEverAppeared).toBe(false);

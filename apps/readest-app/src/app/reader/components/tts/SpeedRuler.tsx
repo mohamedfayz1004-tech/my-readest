@@ -1,3 +1,4 @@
+import clsx from 'clsx';
 import { useTranslation } from '@/hooks/useTranslation';
 import TickRuler from './TickRuler';
 
@@ -20,6 +21,45 @@ export const formatWpm = (rate: number, lang?: string): string =>
   `~${Math.round(baseWpmForLang(lang) * rate)} WPM`;
 
 const formatSpeedMark = (mark: number) => mark.toFixed(1);
+
+// One-handed presets: the ruler is precise but needs a drag, so the common
+// listening speeds sit one tap away. Six equal cells fit a 360dp phone
+// without horizontal scrolling; the current rate is marked even when it is
+// between presets.
+const SPEED_PRESETS = [1.0, 1.5, 2.0, 3.0, 4.0, 5.0];
+
+export const SpeedPresets = ({
+  rate,
+  onSelect,
+}: {
+  rate: number;
+  onSelect: (rate: number) => void;
+}) => {
+  const _ = useTranslation();
+  return (
+    <div className='flex w-full items-stretch gap-1 px-1' role='group' aria-label={_('Speed')}>
+      {SPEED_PRESETS.map((preset) => {
+        const selected = Math.abs(rate - preset) < 0.001;
+        return (
+          <button
+            key={preset}
+            type='button'
+            aria-pressed={selected}
+            onClick={() => onSelect(preset)}
+            className={clsx(
+              'min-w-0 flex-1 rounded-lg py-2 text-xs font-semibold tabular-nums',
+              selected
+                ? 'bg-base-content text-base-100'
+                : 'not-eink:bg-base-200 eink-bordered text-base-content/80',
+            )}
+          >
+            {formatRate(preset)}
+          </button>
+        );
+      })}
+    </div>
+  );
+};
 
 type SpeedRulerProps = {
   rate: number;

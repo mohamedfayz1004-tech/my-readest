@@ -58,7 +58,7 @@ import TTSLyricsView from './TTSLyricsView';
 import BufferingRing from './BufferingRing';
 import { TTSLyrics, useTTSLyrics } from './useTTSLyrics';
 import { usePlayerResize } from './usePlayerResize';
-import SpeedRuler, { formatRate, formatWpm } from './SpeedRuler';
+import SpeedRuler, { SpeedPresets, formatRate, formatWpm } from './SpeedRuler';
 import PitchRuler from './PitchRuler';
 import TTSChaptersView from './TTSChaptersView';
 import { TTS_STOP_AT_CHAPTER_END } from '@/services/tts/TTSSessionManager';
@@ -914,6 +914,14 @@ const TTSPlayerSheet = ({
       {view === 'speed' && (
         <div className='flex w-full flex-col items-center gap-4 pb-4 pt-2'>
           <SpeedRuler rate={rate} onSelect={handleSelectRate} />
+          <SpeedPresets rate={rate} onSelect={handleSelectRate} />
+          <div className='text-base-content/60 -mt-1 text-xs tabular-nums'>
+            {formatWpm(rate, ttsLang)}
+            {chapterRemainingSec !== null &&
+              ` · ${_('{{time}} left in chapter', {
+                time: formatPlaybackTime(chapterRemainingSec),
+              })}`}
+          </div>
           {supportsPitch && (
             <div className='w-full'>
               <div className='text-base-content/60 px-4 text-xs font-semibold'>{_('Pitch')}</div>

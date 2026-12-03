@@ -314,7 +314,8 @@ describe('TTSMiniPlayer', () => {
     const props = makeProps();
     render(<TTSMiniPlayer {...props} />);
     const btn = screen.getByLabelText('Playback settings');
-    expect(btn.textContent).toBe('1.3×'); // DEFAULT_VIEW_CONFIG ttsRate
+    expect(btn.textContent).toContain('1.3');
+    expect(btn.textContent).toContain('WPM');
     fireEvent.click(btn);
     expect(props.onExpand).toHaveBeenCalled();
   });

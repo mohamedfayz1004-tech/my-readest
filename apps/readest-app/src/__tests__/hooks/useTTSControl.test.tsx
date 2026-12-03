@@ -170,6 +170,7 @@ vi.mock('@/services/tts', () => ({
       setCustomTTSServices: vi.fn(),
       setLang: vi.fn(),
       setRate: vi.fn(),
+      setPitch: vi.fn(),
       setSentenceGap: vi.fn(),
       setParagraphGap: vi.fn(),
       supportsGapControl: vi.fn().mockReturnValue(false),
@@ -202,6 +203,7 @@ vi.mock('@/services/tts', () => ({
       usesAudioTransport: vi.fn().mockReturnValue(false),
       supportsLyrics: vi.fn().mockReturnValue(false),
       supportsNarrationTimeSkip: vi.fn().mockReturnValue(false),
+      supportsPitch: vi.fn().mockReturnValue(false),
       reapplyCurrentHighlight: vi.fn(),
       drawLoopRange: vi.fn(),
       kind: 'tts',
@@ -310,6 +312,8 @@ vi.mock('@/utils/ttsTime', () => ({
     bookRemainingSec: 0,
     finishAtTimestamp: 0,
   }),
+  estimateBookRemainingBaseSec: () => 0,
+  getBookWordCount: async () => 0,
 }));
 
 // Imports must come AFTER vi.mock calls so they pick up the mocked modules.
@@ -1263,7 +1267,7 @@ describe('useTTSControl handleHighlightMark cross-section navigation', () => {
       return range;
     };
 
-    it('scrolls a sentence that runs past the bottom to three lines below the top', async () => {
+    it('scrolls a sentence that runs past the bottom to the vertical center', async () => {
       const handler = await setupAndCaptureHighlightHandler();
       mockView.resolveCFI.mockReturnValue({ index: 0, anchor: () => textAt(950, 40) });
 
@@ -1271,19 +1275,19 @@ describe('useTTSControl handleHighlightMark cross-section navigation', () => {
         handler(new CustomEvent('tts-highlight-mark', { detail: { cfi: 'epubcfi(/6/4!/4/2)' } }));
       });
 
-      // The sentence's top (950) lands 3 lines (3 x 20px) below the top (500).
-      expect(mockView.renderer.containerPosition).toBe(1000 + 950 - 500 - 60);
+      // The sentence's top (950) lands at the vertical center of the 476px view.
+      expect(mockView.renderer.containerPosition).toBe(1000 + 950 - 500 - 228);
       expect(mockView.renderer.scrollToAnchor).not.toHaveBeenCalled();
     });
 
-    it('scrolls a spoken word that reaches the bottom to three lines below the top', async () => {
+    it('scrolls a spoken word that reaches the bottom to the vertical center', async () => {
       const handler = await setupAndCaptureHighlightHandler('tts-highlight-word');
       mockProgress.range = null;
       mockView.resolveCFI.mockReturnValue({ index: 0, anchor: () => textAt(966, 20) });
 
       handler(new CustomEvent('tts-highlight-word', { detail: { cfi: 'epubcfi(/6/4!/4/2)' } }));
 
-      expect(mockView.renderer.containerPosition).toBe(1000 + 966 - 500 - 60);
+      expect(mockView.renderer.containerPosition).toBe(1000 + 966 - 500 - 228);
       expect(mockView.renderer.scrollToAnchor).not.toHaveBeenCalled();
     });
 
@@ -1319,7 +1323,7 @@ describe('useTTSControl handleHighlightMark cross-section navigation', () => {
 
     // The out-of-view check counts a header-sized band at the top as hidden.
     // Text landing inside it would be followed again on every line.
-    it('lands below the header band when that is taller than three lines', async () => {
+    it('lands below the header band when that is taller than the centered position', async () => {
       const handler = await setupAndCaptureHighlightHandler();
       mockViewSettings.showHeader = true;
       mockViewSettings.marginTopPx = 144;
@@ -1329,7 +1333,7 @@ describe('useTTSControl handleHighlightMark cross-section navigation', () => {
         handler(new CustomEvent('tts-highlight-mark', { detail: { cfi: 'epubcfi(/6/4!/4/2)' } }));
       });
 
-      expect(mockView.renderer.containerPosition).toBe(1000 + 950 - 500 - 144);
+      expect(mockView.renderer.containerPosition).toBe(1000 + 950 - 500 - 228);
     });
 
     it('keeps the word on screen in a view shorter than six lines', async () => {
@@ -1340,8 +1344,8 @@ describe('useTTSControl handleHighlightMark cross-section navigation', () => {
 
       handler(new CustomEvent('tts-highlight-word', { detail: { cfi: 'epubcfi(/6/4!/4/2)' } }));
 
-      // Three 80px lines don't fit in 200px: the word lands halfway down.
-      expect(mockView.renderer.containerPosition).toBe(1000 + 700 - 500 - 100);
+      // The 80px line is centered in the 200px view.
+      expect(mockView.renderer.containerPosition).toBe(1000 + 700 - 500 - 60);
     });
 
     it('keeps a short view clear of the header band when the word fits below it', async () => {
@@ -1719,6 +1723,7 @@ describe('useTTSControl background session lifecycle', () => {
     setTargetLang: vi.fn(),
     setLang: vi.fn(),
     setRate: vi.fn(),
+    setPitch: vi.fn(),
     pause: vi.fn().mockResolvedValue(true),
     resume: vi.fn().mockResolvedValue(true),
     start: vi.fn().mockResolvedValue(undefined),
@@ -1731,6 +1736,7 @@ describe('useTTSControl background session lifecycle', () => {
     usesAudioTransport: vi.fn().mockReturnValue(false),
     supportsLyrics: vi.fn().mockReturnValue(true),
     supportsNarrationTimeSkip: vi.fn().mockReturnValue(false),
+    supportsPitch: vi.fn().mockReturnValue(false),
     isBuffering: vi.fn().mockReturnValue(false),
   });
 

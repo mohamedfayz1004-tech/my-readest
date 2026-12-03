@@ -256,7 +256,25 @@ const FoliateViewer: React.FC<{
   const ocrReadyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [ocrCacheInfo, setOcrCacheInfo] = useState<{ pages: number; bytes: number } | null>(null);
   const [ocrLang, setOcrLang] = useState<'ar' | 'en' | null>(null);
+  // The pill starts expanded while the engine works, then collapses to a
+  // tappable chip a few seconds after the page settles so it never sits over
+  // the text. Tapping the chip re-opens the controls.
+  const [ocrExpanded, setOcrExpanded] = useState(true);
   const ocrVisible = ocrStatus !== null;
+  useEffect(() => {
+    if (!ocrStatus) return;
+    const settled =
+      ocrStatus.error ||
+      ocrStatus.text === 'Ready' ||
+      ocrStatus.text.startsWith('OCR cache cleared') ||
+      ocrStatus.text.startsWith('OCR paused');
+    if (!settled) {
+      setOcrExpanded(true);
+      return;
+    }
+    const timer = setTimeout(() => setOcrExpanded(false), 3000);
+    return () => clearTimeout(timer);
+  }, [ocrStatus]);
   useEffect(() => {
     if (!ocrVisible) return;
     const book = bookData?.bookDoc as
@@ -2160,121 +2178,175 @@ const FoliateViewer: React.FC<{
         <div
           role='status'
           aria-live='polite'
-          className={clsx(
-            'pointer-events-none absolute bottom-2 left-2 z-20 rounded px-2 py-1 text-xs',
-            ocrStatus.error ? 'bg-red-600/90 text-white' : 'bg-black/70 text-white',
-          )}
+          className='absolute start-2 z-30 max-w-[calc(100%-1rem)]'
+          style={{ bottom: `calc(${safeAreaInsets?.bottom ?? 0}px + 4.5rem)` }}
         >
-          {ocrStatus.text}
-          {ocrCacheInfo && ocrCacheInfo.pages > 0 && (
-            <span className='ms-2 opacity-70'>
-              {ocrCacheInfo.pages} pages · {(ocrCacheInfo.bytes / (1024 * 1024)).toFixed(1)} MB
-            </span>
-          )}
-          {ocrStatus.error ? (
+          {ocrExpanded ? (
+            <div
+              className={clsx(
+                'pointer-events-auto rounded-xl border bg-base-100/90 px-3 py-2 text-xs text-base-content shadow-sm backdrop-blur',
+                ocrStatus.error ? 'border-error/40' : 'border-base-content/10',
+              )}
+            >
+              <div className='flex items-center gap-2'>
+                {ocrStatus.error ? (
+                  <span className='text-error min-w-0 flex-1 truncate'>{ocrStatus.text}</span>
+                ) : (
+                  <>
+                    <span className='inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-base-content/30 border-t-base-content' />
+                    <span className='min-w-0 flex-1 truncate tabular-nums'>{ocrStatus.text}</span>
+                  </>
+                )}
+                <button
+                  type='button'
+                  aria-label={_('Collapse OCR status')}
+                  className='btn-ghost btn-xs shrink-0 rounded-full px-1.5'
+                  onClick={() => setOcrExpanded(false)}
+                >
+                  x
+                </button>
+              </div>
+              {!ocrStatus.error && (
+                <span className='mt-1.5 block h-0.5 w-full overflow-hidden rounded-full bg-base-content/15'>
+                  <span
+                    className='block h-full bg-base-content transition-[width] duration-150'
+                    style={{ width: `${ocrStatus.progress}%` }}
+                  />
+                </span>
+              )}
+              <div className='mt-2 flex flex-wrap items-center gap-1'>
+                {ocrStatus.error ? (
+                  <button
+                    type='button'
+                    className='btn-ghost btn-xs rounded-lg bg-base-200 px-2 text-base-content'
+                    onClick={() => {
+                      const book = bookData?.bookDoc as
+                        | { ocrPage?: (i: number, d: Document) => Promise<boolean> }
+                        | undefined;
+                      void book?.ocrPage?.(lastOcrSection.current, document);
+                    }}
+                  >
+                    {_('Retry')}
+                  </button>
+                ) : (
+                  <>
+                    <span className='inline-flex overflow-hidden rounded-lg border border-base-content/10'>
+                      <button
+                        type='button'
+                        aria-pressed={ocrLang === 'ar'}
+                        className={clsx(
+                          'px-2 py-1 tabular-nums',
+                          ocrLang === 'ar'
+                            ? 'bg-base-content text-base-100'
+                            : 'bg-base-200 text-base-content',
+                        )}
+                        onClick={() => {
+                          setOcrLang('ar');
+                          (
+                            bookData?.bookDoc as {
+                              ocrSetLang?: (l: 'ar' | 'en') => void;
+                            }
+                          )?.ocrSetLang?.('ar');
+                          void (
+                            bookData?.bookDoc as {
+                              ocrPage?: (i: number, d: Document) => Promise<boolean>;
+                            }
+                          )?.ocrPage?.(lastOcrSection.current, document);
+                        }}
+                      >
+                        AR
+                      </button>
+                      <button
+                        type='button'
+                        aria-pressed={ocrLang === 'en'}
+                        className={clsx(
+                          'px-2 py-1 tabular-nums',
+                          ocrLang === 'en'
+                            ? 'bg-base-content text-base-100'
+                            : 'bg-base-200 text-base-content',
+                        )}
+                        onClick={() => {
+                          setOcrLang('en');
+                          (
+                            bookData?.bookDoc as {
+                              ocrSetLang?: (l: 'ar' | 'en') => void;
+                            }
+                          )?.ocrSetLang?.('en');
+                          void (
+                            bookData?.bookDoc as {
+                              ocrPage?: (i: number, d: Document) => Promise<boolean>;
+                            }
+                          )?.ocrPage?.(lastOcrSection.current, document);
+                        }}
+                      >
+                        EN
+                      </button>
+                    </span>
+                    <button
+                      type='button'
+                      className='btn-ghost btn-xs rounded-lg bg-base-200 px-2 text-base-content'
+                      onClick={() =>
+                        void (
+                          bookData?.bookDoc as { ocrStartBook?: () => Promise<void> }
+                        )?.ocrStartBook?.()
+                      }
+                    >
+                      {_('Scan')}
+                    </button>
+                    <button
+                      type='button'
+                      className='btn-ghost btn-xs rounded-lg bg-base-200 px-2 text-base-content'
+                      onClick={() => (bookData?.bookDoc as { ocrPause?: () => void })?.ocrPause?.()}
+                    >
+                      {_('Pause')}
+                    </button>
+                    <button
+                      type='button'
+                      className='btn-ghost btn-xs rounded-lg bg-base-200 px-2 text-base-content'
+                      onClick={() =>
+                        void (
+                          bookData?.bookDoc as { ocrClearCache?: () => Promise<void> }
+                        )?.ocrClearCache?.()
+                      }
+                    >
+                      {_('Clear cache')}
+                    </button>
+                    <button
+                      type='button'
+                      className='btn-ghost btn-xs rounded-lg px-2 text-base-content/70'
+                      onClick={() => {
+                        (bookData?.bookDoc as { ocrCancel?: () => void })?.ocrCancel?.();
+                        setOcrStatus(null);
+                      }}
+                    >
+                      {_('Cancel')}
+                    </button>
+                  </>
+                )}
+              </div>
+              {ocrCacheInfo && ocrCacheInfo.pages > 0 && (
+                <div className='mt-1.5 text-[11px] text-base-content/60 tabular-nums'>
+                  {ocrCacheInfo.pages} pages - {(ocrCacheInfo.bytes / (1024 * 1024)).toFixed(1)} MB
+                </div>
+              )}
+            </div>
+          ) : (
             <button
               type='button'
-              className='pointer-events-auto ms-2 rounded bg-white/20 px-1'
-              onClick={() => {
-                const book = bookData?.bookDoc as
-                  | { ocrPage?: (i: number, d: Document) => Promise<boolean> }
-                  | undefined;
-                void book?.ocrPage?.(lastOcrSection.current, document);
-              }}
+              aria-label={_('Show OCR status')}
+              className='pointer-events-auto flex items-center gap-1.5 rounded-full border border-base-content/10 bg-base-100/90 px-2.5 py-1 text-xs text-base-content shadow-sm backdrop-blur'
+              onClick={() => setOcrExpanded(true)}
             >
-              Retry
+              {ocrStatus.error ? (
+                <span className='text-error'>!</span>
+              ) : ocrStatus.progress >= 100 ? (
+                <span className='text-success'>✓</span>
+              ) : (
+                <span className='inline-block h-3 w-3 animate-spin rounded-full border-2 border-base-content/30 border-t-base-content' />
+              )}
+              <span className='font-medium'>OCR</span>
+              <span className='text-base-content/60 tabular-nums'>{ocrStatus.progress}%</span>
             </button>
-          ) : (
-            <>
-              <span className='ms-2 inline-block h-2 w-2 animate-spin rounded-full border border-white border-t-transparent' />
-              <span className='mt-1 block h-0.5 w-full bg-white/20'>
-                <span
-                  className='block h-full bg-white transition-[width] duration-150'
-                  style={{ width: `${ocrStatus.progress}%` }}
-                />
-              </span>
-              <span className='ms-2 inline-flex gap-1'>
-                <button
-                  type='button'
-                  className={clsx(
-                    'pointer-events-auto rounded px-1',
-                    ocrLang === 'ar' ? 'bg-white text-black' : 'bg-white/20',
-                  )}
-                  onClick={() => {
-                    setOcrLang('ar');
-                    (bookData?.bookDoc as { ocrSetLang?: (l: 'ar' | 'en') => void })?.ocrSetLang?.(
-                      'ar',
-                    );
-                    void (
-                      bookData?.bookDoc as {
-                        ocrPage?: (i: number, d: Document) => Promise<boolean>;
-                      }
-                    )?.ocrPage?.(lastOcrSection.current, document);
-                  }}
-                >
-                  AR
-                </button>
-                <button
-                  type='button'
-                  className={clsx(
-                    'pointer-events-auto rounded px-1',
-                    ocrLang === 'en' ? 'bg-white text-black' : 'bg-white/20',
-                  )}
-                  onClick={() => {
-                    setOcrLang('en');
-                    (bookData?.bookDoc as { ocrSetLang?: (l: 'ar' | 'en') => void })?.ocrSetLang?.(
-                      'en',
-                    );
-                    void (
-                      bookData?.bookDoc as {
-                        ocrPage?: (i: number, d: Document) => Promise<boolean>;
-                      }
-                    )?.ocrPage?.(lastOcrSection.current, document);
-                  }}
-                >
-                  EN
-                </button>
-                <button
-                  type='button'
-                  className='pointer-events-auto rounded bg-white/20 px-1'
-                  onClick={() =>
-                    void (
-                      bookData?.bookDoc as { ocrStartBook?: () => Promise<void> }
-                    )?.ocrStartBook?.()
-                  }
-                >
-                  Scan
-                </button>
-                <button
-                  type='button'
-                  className='pointer-events-auto rounded bg-white/20 px-1'
-                  onClick={() => (bookData?.bookDoc as { ocrPause?: () => void })?.ocrPause?.()}
-                >
-                  Pause
-                </button>
-                <button
-                  type='button'
-                  className='pointer-events-auto rounded bg-white/20 px-1'
-                  onClick={() => {
-                    (bookData?.bookDoc as { ocrCancel?: () => void })?.ocrCancel?.();
-                    setOcrStatus(null);
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type='button'
-                  className='pointer-events-auto rounded bg-white/20 px-1'
-                  onClick={() =>
-                    void (
-                      bookData?.bookDoc as { ocrClearCache?: () => Promise<void> }
-                    )?.ocrClearCache?.()
-                  }
-                >
-                  Clear cache
-                </button>
-              </span>
-            </>
           )}
         </div>
       )}

@@ -72,9 +72,11 @@ const isRendered = (range: Range) =>
     (r) => r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0,
   );
 
-// In scrolled mode, the text the view follows lands this many lines below the
-// top, so the lines just read stay on screen above it (#7895).
-const SCROLLED_FOLLOW_CONTEXT_LINES = 3;
+// In scrolled mode the spoken word is kept at the vertical center of the
+// reading column. A centered line is the least jarring target on a phone:
+// the eye returns to the same band after every glance away, and the lines
+// just read remain above it.
+const SCROLLED_FOLLOW_CENTER = 0.5;
 
 const lineHeightAt = (range: Range) => {
   const node = range.startContainer;
@@ -115,11 +117,12 @@ const followInScrolledView = (view: FoliateView, range: Range, viewSettings: Vie
     view.renderer.scrollToAnchor?.(range);
     return;
   }
-  // At most halfway down, or in a short view the text would stay below it.
-  // Never inside the header band the check above counts as hidden: text
-  // landing there would be followed again on every line.
+  // Center the spoken word in the reading column. Clamp to the header band:
+  // text landing under a visible header would be followed again on every
+  // line, and a short view must still leave the word on screen.
+  const lineHeight = lineHeightAt(range);
   const context = Math.max(
-    Math.min(SCROLLED_FOLLOW_CONTEXT_LINES * lineHeightAt(range), (end - start) / 2),
+    Math.min((end - start) * SCROLLED_FOLLOW_CENTER - lineHeight / 2, end - start - lineHeight),
     headerScrollOverlap,
   );
   view.renderer.containerPosition += rangeTop - start - context;
