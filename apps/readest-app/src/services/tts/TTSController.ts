@@ -624,6 +624,7 @@ export class TTSController extends EventTarget {
     if (this.ttsNativeClient && (await nativeReady)) {
       availableClients.push(this.ttsNativeClient);
       this.ttsNativeVoices = await withinEngineTimeout(this.ttsNativeClient.getAllVoices(), []);
+      if (this.ttsLang) await this.#applyFavoriteVoiceForLang(this.ttsLang);
     }
     if (await webReady) {
       availableClients.push(this.ttsWebClient);
@@ -2579,10 +2580,30 @@ export class TTSController extends EventTarget {
 
   async #applyFavoriteVoiceForLang(lang: string): Promise<void> {
     if (this.narrationActive) return;
-    const voices = this.#voicesForClient(this.ttsClient);
     const favorite = TTSUtils.getFavoriteVoiceForLang?.(lang);
-    const chosen = TTSUtils.selectVoiceForLang(voices, lang, favorite);
-    if (chosen && chosen.id !== this.ttsClient.getVoiceId()) {
+    // A starred voice wins across engines, not just the current one: an
+    // Arabic favorite on the native engine must take over from an English
+    // web voice when the book switches to Arabic.
+    if (favorite) {
+      const entries: [TTSClient | null, TTSVoice[]][] = [
+        [this.ttsNativeClient, this.ttsNativeVoices],
+        [this.ttsReadestClient, this.ttsReadestVoices],
+        [this.ttsCustomClient, this.ttsCustomVoices],
+        [this.ttsEdgeClient, this.ttsEdgeVoices],
+        [this.ttsWebClient, this.ttsWebVoices],
+      ];
+      const owner = entries.find(
+        ([client, voices]) =>
+          !!client && voices.some((voice) => voice.id === favorite.voiceId && !voice.disabled),
+      )?.[0];
+      if (owner && owner !== this.ttsClient) {
+        this.ttsClient = owner;
+        await this.ttsClient.setRate(this.ttsRate);
+      }
+    }
+    const voices = this.#voicesForClient(this.ttsClient);
+    const chosen = TTSUtils.selectVoiceForLang?.(voices, lang, favorite);
+    if (chosen && (favorite || chosen.id !== this.ttsClient.getVoiceId())) {
       await this.setVoice(chosen.id, lang);
     }
   }
@@ -2620,6 +2641,13 @@ export class TTSController extends EventTarget {
     const ttsWebVoices = await this.ttsWebClient.getVoices(lang);
     const ttsEdgeVoices = this.#localOnly ? [] : await this.ttsEdgeClient.getVoices(lang);
     const ttsNativeVoices = (await this.ttsNativeClient?.getVoices(lang)) ?? [];
+    // Android can publish its voices after the book is already open: the
+    // first non-empty load must still honor a starred language favorite.
+    const hadNativeVoices = this.ttsNativeVoices.length > 0;
+    this.ttsNativeVoices = ttsNativeVoices.flatMap((group) => group.voices);
+    if (!hadNativeVoices && this.ttsNativeVoices.length > 0 && this.ttsLang) {
+      await this.#applyFavoriteVoiceForLang(this.ttsLang);
+    }
     // Listed for every reader, the voices their plan lacks greyed out; hidden
     // only when there is no catalog (kill switch, offline, local-only mode).
     const ttsReadestVoices =

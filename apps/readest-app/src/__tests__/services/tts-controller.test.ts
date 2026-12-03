@@ -56,6 +56,8 @@ vi.mock('@/services/tts/TTSUtils', () => ({
     setPreferredClient: vi.fn(),
     setPreferredVoice: vi.fn(),
     getPreferredVoice: vi.fn().mockReturnValue(null),
+    getFavoriteVoiceForLang: vi.fn().mockReturnValue(null),
+    selectVoiceForLang: vi.fn().mockReturnValue(null),
   },
 }));
 
@@ -214,6 +216,8 @@ describe('TTSController', () => {
     // mid-way never reaches its own useRealTimers, and would hang every test
     // after it on this shared clock.
     vi.useRealTimers();
+    vi.mocked(TTSUtils.getFavoriteVoiceForLang).mockReturnValue(null);
+    vi.mocked(TTSUtils.selectVoiceForLang).mockReturnValue(null);
     // Ensure controller is stopped after each test
     try {
       await controller.stop();
@@ -260,6 +264,30 @@ describe('TTSController', () => {
       expect(controller.ttsClient).toBe(controller.ttsWebClient);
       expect(releaseUnblock, 'the silent audio is released for Web TTS').toHaveBeenCalled();
       expect(unblock, 'the silent audio stays released').not.toHaveBeenCalled();
+    });
+
+    test('a starred Arabic voice on another engine takes over', async () => {
+      await controller.init();
+      controller.ttsNativeClient = {
+        name: 'native',
+        setVoice: vi.fn().mockResolvedValue(undefined),
+        setRate: vi.fn().mockResolvedValue(undefined),
+        setPitch: vi.fn().mockResolvedValue(undefined),
+        getVoiceId: vi.fn().mockReturnValue('voice-1'),
+      } as unknown as TTSClient;
+      controller.ttsNativeVoices = [{ id: 'ar-voice', name: 'Arabic', lang: 'ar' }];
+      vi.mocked(TTSUtils.getFavoriteVoiceForLang).mockReturnValue({
+        engine: 'native',
+        voiceId: 'ar-voice',
+      });
+      vi.mocked(TTSUtils.selectVoiceForLang).mockImplementation(
+        (voices, _lang, favorite) => voices.find((voice) => voice.id === favorite?.voiceId) ?? null,
+      );
+
+      await controller.setLang('ar');
+
+      expect(controller.ttsClient).toBe(controller.ttsNativeClient);
+      expect(controller.ttsNativeClient.setVoice).toHaveBeenCalledWith('ar-voice');
     });
 
     test("releases it when the book's language picks Web TTS", async () => {
