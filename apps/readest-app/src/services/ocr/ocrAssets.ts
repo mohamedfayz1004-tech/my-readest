@@ -35,14 +35,22 @@ export const OCR_ASSETS = {
   } satisfies Record<OCRLanguage, OCRModelAsset>,
 } as const;
 
+const assetUrl = (path: string): string => {
+  const origin =
+    typeof globalThis.location !== 'undefined' && globalThis.location.origin
+      ? globalThis.location.origin
+      : '';
+  return `${origin}${path}`;
+};
+
 export const modelFile = (lang: OCRLanguage): string =>
-  `${OCR_ASSET_BASE}${OCR_ASSETS.langDir}/${OCR_ASSETS.models[lang].file}`;
+  assetUrl(`${OCR_ASSET_BASE}${OCR_ASSETS.langDir}/${OCR_ASSETS.models[lang].file}`);
 
-export const coreJsPath = (): string => `${OCR_ASSET_BASE}${OCR_ASSETS.core.jsFile}`;
+export const coreJsPath = (): string => assetUrl(`${OCR_ASSET_BASE}${OCR_ASSETS.core.jsFile}`);
 
-export const workerPath = (): string => `${OCR_ASSET_BASE}${OCR_ASSETS.workerFile}`;
+export const workerPath = (): string => assetUrl(`${OCR_ASSET_BASE}${OCR_ASSETS.workerFile}`);
 
-export const coreWasmPath = (): string => `${OCR_ASSET_BASE}${OCR_ASSETS.core.wasmFile}`;
+export const coreWasmPath = (): string => assetUrl(`${OCR_ASSET_BASE}${OCR_ASSETS.core.wasmFile}`);
 
 /** Total shipped bytes for the core variant plus both models (gz + wasm). */
 export const totalAssetBytes = (): number =>

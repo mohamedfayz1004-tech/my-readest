@@ -243,6 +243,7 @@ const FoliateViewer: React.FC<{
   const isViewCreated = useRef(false);
   const doubleClickDisabled = useRef(!!viewSettings?.disableDoubleClick);
   const [toastMessage, setToastMessage] = useState('');
+  const [ocrStatus, setOcrStatus] = useState<{ text: string; error: boolean } | null>(null);
   const [loading, setLoading] = useState(false);
   const [navigating, setNavigating] = useState(false);
   const navSpinnerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -328,8 +329,12 @@ const FoliateViewer: React.FC<{
       current.abort();
       current = new AbortController();
       const signal = current.signal;
+      setOcrStatus({ text: 'OCR: loading...', error: false });
       try {
-        if (!book.getPDFPage) return false;
+        if (!book.getPDFPage) {
+          setOcrStatus({ text: 'OCR error: page API missing', error: true });
+          return false;
+        }
         const page = await book.getPDFPage(sectionIndex);
         if (!page || signal.aborted) return false;
         const { outcome, pdfBoxes } = await recognizePDFPage({
@@ -339,6 +344,13 @@ const FoliateViewer: React.FC<{
           expectedScripts,
           provider,
           signal,
+          onProgress: (progress) => {
+            if (!signal.aborted)
+              setOcrStatus({
+                text: `OCR: ${Math.round(progress.progress * 100)}%`,
+                error: false,
+              });
+          },
         });
         if (signal.aborted) return false;
         const displayViewport =
@@ -353,9 +365,15 @@ const FoliateViewer: React.FC<{
             injectOCRSpans(doc, outcome, pdfBoxes, vp);
           };
         }
+        setOcrStatus({
+          text: ok ? `OCR: ${outcome.result?.words.length ?? 0} words` : 'OCR: no text layer',
+          error: false,
+        });
         return ok;
       } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
         console.warn('[OCR] page skipped:', error);
+        setOcrStatus({ text: `OCR error: ${message.slice(0, 80)}`, error: true });
         return false;
       }
     };
@@ -1865,6 +1883,16 @@ const FoliateViewer: React.FC<{
         </div>
       )}
       <PositionFollowers bookKey={bookKey} viewRef={viewRef} />
+      {ocrStatus && (
+        <div
+          className={clsx(
+            'pointer-events-none absolute bottom-2 left-2 z-20 rounded px-2 py-1 text-xs',
+            ocrStatus.error ? 'bg-red-600/90 text-white' : 'bg-black/70 text-white',
+          )}
+        >
+          {ocrStatus.text}
+        </div>
+      )}
     </>
   );
 };
