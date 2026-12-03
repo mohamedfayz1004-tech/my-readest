@@ -55,6 +55,15 @@ impl<R: Runtime> NativeBridge<R> {
             .run_mobile_plugin("render_pdf_cover", payload)
             .map_err(Into::into)
     }
+
+    pub fn render_pdf_page(
+        &self,
+        payload: RenderPdfPageRequest,
+    ) -> crate::Result<RenderPdfPageResponse> {
+        self.0
+            .run_mobile_plugin("render_pdf_page", payload)
+            .map_err(Into::into)
+    }
 }
 
 impl<R: Runtime> NativeBridge<R> {

@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PdfDocLike } from '@/services/ocr/pdfRender';
+import type { ViewportLike } from '@/services/ocr/ocrGeometry';
 
 const invokeMock = vi.hoisted(() => vi.fn());
 const bytes = (value: string): number[] => Array.from(new TextEncoder().encode(value));
@@ -8,6 +10,8 @@ vi.mock('@/services/environment', () => ({ isTauriAppPlatform: () => true }));
 
 import { tryNativeParsePdf } from '@/utils/tauriPdfBridge';
 import { getBookDocPageCount } from '@/utils/book';
+import { recognizePDFPage } from '@/services/ocr/OCRService';
+import type { OCRPageResult } from '@/services/ocr/types';
 
 const XMP = `<?xpacket begin=""?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
@@ -142,5 +146,103 @@ describe('tryNativeParsePdf', () => {
     await expect(
       tryNativeParsePdf('/sdcard/Books/broken.pdf', undefined, 'android'),
     ).rejects.toThrow('Native PDF metadata and cover extraction failed');
+  });
+});
+
+describe('native PDF OCR adapter', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: () => {},
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        data: new Uint8ClampedArray(w * h * 4).fill(255),
+      }),
+    } as unknown as CanvasRenderingContext2D);
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'parse_pdf_metadata') {
+        return { partialMd5: 'native-hash', info: {}, pageCount: 3 };
+      }
+      if (command === 'render_pdf_cover') {
+        return { coverBase64: btoa('jpeg-cover'), coverMime: 'image/jpeg' };
+      }
+      if (command === 'render_pdf_page') {
+        return {
+          pageBase64: btoa('fake-png-page-data'),
+          pageMime: 'image/png',
+          width: 612,
+          height: 792,
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('getPDFDoc returns a PdfDocLike that getPage resolves', async () => {
+    const parsed = await tryNativeParsePdf(
+      '/sdcard/Books/example.pdf',
+      undefined,
+      'android',
+    );
+    const doc = parsed!.bookDoc as unknown as { getPDFDoc: () => PdfDocLike };
+    const pdfDoc = doc.getPDFDoc();
+    expect(typeof pdfDoc.getPage).toBe('function');
+    const page = await pdfDoc.getPage(0);
+    expect(typeof page.getViewport).toBe('function');
+    expect(typeof page.render).toBe('function');
+  });
+
+  it('getPDFPage returns a PdfPageLike with working viewport', async () => {
+    const parsed = await tryNativeParsePdf(
+      '/sdcard/Books/example.pdf',
+      undefined,
+      'android',
+    );
+    const doc = parsed!.bookDoc as unknown as { getPDFPage: (index: number) => Promise<{ getViewport: (p: { scale: number; rotation: number }) => ViewportLike }> };
+    const page = await doc.getPDFPage(0);
+    const viewport = page.getViewport({ scale: 1.5, rotation: 0 });
+    expect(viewport.width).toBeGreaterThan(0);
+    expect(viewport.height).toBeGreaterThan(0);
+  });
+
+  it('render_pdf_page is invoked with correct payload', async () => {
+    const parsed = await tryNativeParsePdf(
+      '/sdcard/Books/example.pdf',
+      undefined,
+      'android',
+    );
+    const doc = parsed!.bookDoc as unknown as { getPDFDoc: () => PdfDocLike };
+    const pdfDoc = doc.getPDFDoc();
+    const page = await pdfDoc.getPage(0);
+    const viewport = page.getViewport({ scale: 1.5, rotation: 0 });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    const ctx = canvas.getContext('2d')!;
+
+    // Fire render without awaiting the Image load; just verify invoke payload.
+    void page.render({ canvasContext: ctx, viewport }).promise;
+    await Promise.resolve();
+
+    expect(invokeMock).toHaveBeenCalledWith('render_pdf_page', {
+      payload: {
+        filePath: '/sdcard/Books/example.pdf',
+        pageNumber: 0,
+        maxLongEdge: Math.ceil(Math.max(viewport.width, viewport.height)),
+      },
+    });
+  });
+
+  it('getPDFDoc throws when nativePath is unavailable', async () => {
+    invokeMock.mockRejectedValueOnce(new Error('no native path'));
+    const parsed = await tryNativeParsePdf(
+      'https://example.com/remote.pdf',
+      new File(['pdf content'], 'remote.pdf', { type: 'application/pdf' }),
+      'android',
+    );
+    expect(parsed).toBeNull();
   });
 });

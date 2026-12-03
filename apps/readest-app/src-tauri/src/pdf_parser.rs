@@ -17,7 +17,7 @@ use std::{
 use tauri::AppHandle;
 #[cfg(target_os = "android")]
 use tauri_plugin_fs::{FsExt, OpenOptions};
-use tauri_plugin_native_bridge::{NativeBridgeExt, RenderPdfCoverRequest, RenderPdfCoverResponse};
+use tauri_plugin_native_bridge::{NativeBridgeExt, RenderPdfCoverRequest, RenderPdfCoverResponse, RenderPdfPageRequest, RenderPdfPageResponse};
 
 const MAX_TRAILER_SEARCH_BYTES: u64 = 1024 * 1024;
 const MAX_INFO_STRING_BYTES: usize = 64 * 1024;
@@ -61,6 +61,17 @@ pub async fn render_pdf_cover<R: tauri::Runtime>(
     ensure_path_allowed(&app, &payload.file_path)?;
     app.native_bridge()
         .render_pdf_cover(payload)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn render_pdf_page<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    payload: RenderPdfPageRequest,
+) -> Result<RenderPdfPageResponse, String> {
+    ensure_path_allowed(&app, &payload.file_path)?;
+    app.native_bridge()
+        .render_pdf_page(payload)
         .map_err(|e| e.to_string())
 }
 

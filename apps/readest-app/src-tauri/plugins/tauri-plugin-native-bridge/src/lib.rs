@@ -59,6 +59,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::auth_with_custom_tab,
             commands::copy_uri_to_path,
             commands::render_pdf_cover,
+            commands::render_pdf_page,
             commands::save_image_to_gallery,
             commands::use_background_audio,
             commands::install_package,

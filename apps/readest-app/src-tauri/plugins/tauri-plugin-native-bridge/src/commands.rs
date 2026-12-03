@@ -39,6 +39,14 @@ pub(crate) async fn render_pdf_cover<R: Runtime>(
 }
 
 #[command]
+pub(crate) async fn render_pdf_page<R: Runtime>(
+    app: AppHandle<R>,
+    payload: RenderPdfPageRequest,
+) -> Result<RenderPdfPageResponse> {
+    app.native_bridge().render_pdf_page(payload)
+}
+
+#[command]
 pub(crate) async fn save_image_to_gallery<R: Runtime>(
     app: AppHandle<R>,
     payload: SaveImageToGalleryRequest,

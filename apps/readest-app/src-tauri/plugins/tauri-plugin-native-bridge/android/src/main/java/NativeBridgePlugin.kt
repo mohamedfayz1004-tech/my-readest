@@ -90,6 +90,13 @@ class RenderPdfCoverArgs {
 }
 
 @InvokeArg
+class RenderPdfPageArgs {
+    var filePath: String? = null
+    var pageNumber: Int = 0
+    var maxLongEdge: Int = 2500
+}
+
+@InvokeArg
 class MulticastLockArgs {
     var acquire: Boolean = false
 }
@@ -768,6 +775,70 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
                 if (isActive) invoke.resolve(result)
             } catch (e: Exception) {
                 if (isActive) invoke.reject(e.message ?: "PDF cover rendering failed")
+            }
+        }
+    }
+
+    @Command
+    fun render_pdf_page(invoke: Invoke) {
+        val args = invoke.parseArgs(RenderPdfPageArgs::class.java)
+        pluginScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val filePath = args.filePath ?: throw IllegalArgumentException("filePath is required")
+                    val pageNumber = args.pageNumber
+                    val maxLongEdge = args.maxLongEdge.takeIf { it > 0 }?.coerceAtMost(2500) ?: 2500
+                    val descriptor = if (filePath.startsWith("content://")) {
+                        activity.contentResolver.openFileDescriptor(Uri.parse(filePath), "r")
+                            ?: throw IOException("Failed to open PDF content URI")
+                    } else {
+                        ParcelFileDescriptor.open(File(filePath), ParcelFileDescriptor.MODE_READ_ONLY)
+                    }
+                    descriptor.use { fd ->
+                        PdfRenderer(fd).use { renderer ->
+                            if (pageNumber >= renderer.pageCount) {
+                                throw IOException("Page $pageNumber out of range (pageCount=${renderer.pageCount})")
+                            }
+                            renderer.openPage(pageNumber.toInt()).use { page ->
+                                val pageW = page.width
+                                val pageH = page.height
+                                val scale = minOf(
+                                    1f,
+                                    maxLongEdge.toFloat() / maxOf(pageW, pageH).toFloat(),
+                                )
+                                val width = maxOf(1, (pageW * scale).roundToInt())
+                                val height = maxOf(1, (pageH * scale).roundToInt())
+                                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                                try {
+                                    bitmap.eraseColor(Color.WHITE)
+                                    page.render(
+                                        bitmap,
+                                        null,
+                                        null,
+                                        PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY,
+                                    )
+                                    val bytes = ByteArrayOutputStream().use { output ->
+                                        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 90, output)) {
+                                            throw IOException("Failed to encode PDF page")
+                                        }
+                                        output.toByteArray()
+                                    }
+                                    JSObject().apply {
+                                        put("pageBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                                        put("pageMime", "image/png")
+                                        put("width", pageW)
+                                        put("height", pageH)
+                                    }
+                                } finally {
+                                    bitmap.recycle()
+                                }
+                            }
+                        }
+                    }
+                }
+                if (isActive) invoke.resolve(result)
+            } catch (e: Exception) {
+                if (isActive) invoke.reject(e.message ?: "PDF page rendering failed")
             }
         }
     }

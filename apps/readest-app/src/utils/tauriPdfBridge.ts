@@ -9,8 +9,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { isTauriAppPlatform } from '@/services/environment';
 import type { BookDoc, BookMetadata } from '@/libs/document';
 import type { OsPlatform } from '@/types/system';
+import type { PdfDocLike, PdfPageLike } from '@/services/ocr/pdfRender';
+import type { ViewportLike } from '@/services/ocr/ocrGeometry';
 
 const COVER_MAX_LONG_EDGE = 512;
+const OCR_MAX_EDGE = 2500;
 
 interface RustPdfInfo {
   title?: number[] | Uint8Array | null;
@@ -30,6 +33,13 @@ interface NativePdfCover {
   coverMime?: string | null;
 }
 
+interface RenderedPdfPage {
+  pageBase64?: string | null;
+  pageMime?: string | null;
+  width: number;
+  height: number;
+}
+
 export interface NativeParsedPdf {
   partialMd5?: string;
   bookDoc: BookDoc;
@@ -46,9 +56,133 @@ const coverFromBase64 = (cover?: NativePdfCover): Blob | null => {
   return new Blob([bytes], { type: cover.coverMime });
 };
 
+const pageFromBase64 = (page?: RenderedPdfPage): { width: number; height: number } | null => {
+  if (!page?.pageBase64 || !page.pageMime) return null;
+  return { width: page.width, height: page.height };
+};
+
+/**
+ * Native Android PDF page renderer implementing the pdf.js `PdfPageLike`
+ * subset used by OCR. Pages are rendered through the Tauri native bridge
+ * (`PdfRenderer`) into PNG bitmaps, then drawn onto an offscreen canvas.
+ * `getTextContent` returns `[]` so scanned pages are classified cleanly by
+ * `scannedPage.ts` without DOM race conditions.
+ */
+class NativePdfPage implements PdfPageLike {
+  private readonly filePath: string;
+  private readonly pageNumber: number;
+  private readonly pageWidth: number; // PDF points
+  private readonly pageHeight: number; // PDF points
+  private viewportWidth = 0; // canvas px at current scale
+  private viewportHeight = 0; // canvas px at current scale
+
+  constructor(filePath: string, pageNumber: number, pageWidth: number, pageHeight: number) {
+    this.filePath = filePath;
+    this.pageNumber = pageNumber;
+    this.pageWidth = pageWidth;
+    this.pageHeight = pageHeight;
+  }
+
+  getViewport(params: { scale: number; rotation: number }): ViewportLike {
+    const { scale } = params;
+    this.viewportWidth = this.pageWidth * scale;
+    this.viewportHeight = this.pageHeight * scale;
+    return {
+      width: this.viewportWidth,
+      height: this.viewportHeight,
+      convertToPdfPoint: (x: number, y: number): number[] => [
+        x * (this.pageWidth / Math.max(this.viewportWidth, 1)),
+        y * (this.pageHeight / Math.max(this.viewportHeight, 1)),
+      ],
+      convertToViewportPoint: (x: number, y: number): number[] => [
+        x * (Math.max(this.viewportWidth, 1) / this.pageWidth),
+        y * (Math.max(this.viewportHeight, 1) / this.pageHeight),
+      ],
+    };
+  }
+
+  render(params: {
+    canvasContext: CanvasRenderingContext2D;
+    viewport: ViewportLike;
+  }): { promise: Promise<void> } {
+    const { canvasContext, viewport } = params;
+    const maxLongEdge = Math.min(
+      Math.max(viewport.width, viewport.height),
+      OCR_MAX_EDGE,
+    );
+
+    const promise = (async () => {
+      const rendered = await invoke<RenderedPdfPage>('render_pdf_page', {
+        payload: {
+          filePath: this.filePath,
+          pageNumber: this.pageNumber,
+          maxLongEdge: Math.ceil(maxLongEdge),
+        },
+      });
+      const dims = pageFromBase64(rendered);
+      if (!dims) {
+        throw new Error('OCR: native PDF page render returned no image');
+      }
+      const bitmap = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('OCR: failed to load rendered page image'));
+        img.src = `data:${rendered.pageMime};base64,${rendered.pageBase64}`;
+      });
+      canvasContext.drawImage(
+        bitmap,
+        0,
+        0,
+        bitmap.width,
+        bitmap.height,
+        0,
+        0,
+        Math.ceil(viewport.width),
+        Math.ceil(viewport.height),
+      );
+    })();
+
+    return { promise };
+  }
+}
+
+/**
+ * Native Android PDF document implementing `PdfDocLike` used by OCR.
+ * Delegates page rendering to `NativePdfPage`.
+ */
+class NativePdfDoc implements PdfDocLike {
+  private readonly filePath: string;
+  private readonly pageCount: number;
+  private readonly pages = new Map<number, NativePdfPage>();
+
+  constructor(filePath: string, pageCount: number) {
+    this.filePath = filePath;
+    this.pageCount = pageCount;
+  }
+
+  getPage(pageNumber: number): Promise<PdfPageLike> {
+    if (pageNumber < 0 || pageNumber >= this.pageCount) {
+      throw new Error(`OCR: page ${pageNumber} out of range (pageCount=${this.pageCount})`);
+    }
+    let page = this.pages.get(pageNumber);
+    if (!page) {
+      // Page dimensions in PDF points (1/72 inch). We don't have them yet
+      // without rendering, so use a 1:1 placeholder; getViewport scales them.
+      page = new NativePdfPage(this.filePath, pageNumber, 612, 792);
+      this.pages.set(pageNumber, page);
+    }
+    return Promise.resolve(page);
+  }
+}
+
 // One placeholder section per page: the import-time page count of a PDF is
 // its section count, as in the reader.
-const buildBookDocStub = (metadata: BookMetadata, pageCount: number, cover: Blob | null): BookDoc =>
+const buildBookDocStub = (
+  metadata: BookMetadata,
+  pageCount: number,
+  cover: Blob | null,
+  nativePath?: string,
+): BookDoc =>
   ({
     metadata,
     rendition: {},
@@ -57,19 +191,24 @@ const buildBookDocStub = (metadata: BookMetadata, pageCount: number, cover: Blob
     sections: Array.from({ length: pageCount }, () => ({ size: 0, linear: '' })),
     splitTOCHref: () => [null, null],
     getCover: async () => cover,
-    // Native Android PDF path does not run pdf.js, so OCR cannot resolve a
-    // PDFDocumentProxy or PDFPageProxy. These throw a clear error instead of
-    // dereferencing undefined and producing a cryptic "Cannot read properties
-    // of undefined" in the OCR pill.
-    pdf: undefined,
+    pdf: nativePath ? new NativePdfDoc(nativePath, pageCount) : undefined,
     getPDFDoc: () => {
-      throw new Error('OCR: native Android PDF path does not expose a pdf.js document');
+      if (!nativePath) {
+        throw new Error('OCR: native Android PDF path does not expose a pdf.js document');
+      }
+      return new NativePdfDoc(nativePath, pageCount);
     },
-    getPDFPage: () => {
-      throw new Error('OCR: native Android PDF path does not expose pdf.js pages');
+    getPDFPage: async (pageIndex: number) => {
+      if (!nativePath) {
+        throw new Error('OCR: native Android PDF path does not expose pdf.js pages');
+      }
+      return new NativePdfPage(nativePath, pageIndex, 612, 792);
     },
     getPDFLayout: () => {
-      throw new Error('OCR: native Android PDF path does not support OCR page layout');
+      if (!nativePath) {
+        throw new Error('OCR: native Android PDF path does not support OCR page layout');
+      }
+      return { pageCount };
     },
   }) as unknown as BookDoc;
 
@@ -125,6 +264,7 @@ export const tryNativeParsePdf = async (
       pdfMetadataModule.parsePDFMetadata({ info: rust?.info, xmp: rust?.xmp }),
       rust?.pageCount ?? 0,
       cover,
+      nativePath,
     ),
   };
 };
