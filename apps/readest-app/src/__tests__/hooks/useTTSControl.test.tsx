@@ -2057,16 +2057,16 @@ describe('useTTSControl highlight re-apply on relocate/visibility/resize', () =>
       for (let i = 0; i < 5; i++) await Promise.resolve();
     });
     return ttsControllerInstances[0] as unknown as {
-      reapplyCurrentHighlight: Mock<[], void>;
+      reapplyCurrentHighlight: Mock<() => void>;
       state: string;
-      getCapabilities: Mock<[object], void>;
-      prepareSpeakWords: Mock<[unknown[]], void>;
-      stop: Mock<[], Promise<void>>;
-      shutdown: Mock<[], Promise<void>>;
+      getCapabilities: Mock<(v: object) => void>;
+      prepareSpeakWords: Mock<(words: unknown[]) => void>;
+      stop: Mock<() => Promise<void>>;
+      shutdown: Mock<() => Promise<void>>;
       ttsClient: {
-        getCapabilities: Mock<[object], void>;
+        getCapabilities: Mock<(v: object) => void>;
       };
-      isSoundingSentenceOnScreen: Mock<[], boolean>;
+      isSoundingSentenceOnScreen: Mock<() => boolean>;
     };
   };
 
