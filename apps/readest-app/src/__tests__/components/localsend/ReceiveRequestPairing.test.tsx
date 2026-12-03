@@ -64,15 +64,12 @@ describe('ReceiveRequestDialog pairing opt-in', () => {
     expect(screen.queryAllByRole('radio')).toHaveLength(0);
   });
 
-  it('keeps the locked box at full opacity rather than marking it disabled', () => {
+  it('shows no Premium badge or locked pairing row', () => {
     renderDialog();
-    expect(screen.getByText('Premium')).toBeTruthy();
-    const box = document.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
-    expect(box).not.toBeNull();
-    // `disabled` is what triggers daisyUI's opacity:.2 washout.
-    expect(box!.disabled).toBe(false);
-    expect(box!.checked).toBe(false);
-    expect(box!.className).toContain('border-base-content/45');
+    expect(screen.queryByText('Premium')).toBeNull();
+    const boxes = document.querySelectorAll('input[type="checkbox"]');
+    expect(boxes).toHaveLength(1);
+    expect((boxes[0] as HTMLInputElement).disabled).toBe(false);
   });
 
   it('passes the book count to the title so i18next can pluralise it', () => {

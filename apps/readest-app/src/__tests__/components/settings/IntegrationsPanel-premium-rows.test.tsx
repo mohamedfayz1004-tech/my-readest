@@ -2,13 +2,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-/**
- * #7755: opening a Premium cloud-sync row while signed out went to /user,
- * which showed "Loading profile..." for a second before bouncing to /auth.
- * A signed-out reader now goes straight to sign-in; a signed-in free one
- * still gets the plans page.
- */
-
 const push = vi.fn();
 const auth = vi.hoisted(() => ({ user: null as { id: string } | null }));
 
@@ -49,19 +42,11 @@ afterEach(() => {
   auth.user = null;
 });
 
-describe('IntegrationsPanel premium cloud-sync rows', () => {
-  it.each(premiumRows)('opens sign-in directly for %s when signed out', (title) => {
+describe('IntegrationsPanel cloud-sync rows', () => {
+  it.each(premiumRows)('opens the config subpage for %s without an upgrade gate', (title) => {
     render(<IntegrationsPanel />);
     fireEvent.click(screen.getByRole('button', { name: title }));
-    expect(push).toHaveBeenCalledTimes(1);
-    expect(push.mock.calls[0]![0]).toMatch(/^\/auth\?redirect=/);
-  });
-
-  it.each(premiumRows)('opens the plans page for %s on a free plan', (title) => {
-    auth.user = { id: 'u1' };
-    render(<IntegrationsPanel />);
-    fireEvent.click(screen.getByRole('button', { name: title }));
-    expect(push).toHaveBeenCalledTimes(1);
-    expect(push.mock.calls[0]![0]).toMatch(/^\/user\?redirect=/);
+    expect(push).not.toHaveBeenCalled();
+    expect(screen.queryByText('Premium')).toBeNull();
   });
 });

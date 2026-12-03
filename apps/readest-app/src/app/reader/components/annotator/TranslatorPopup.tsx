@@ -10,7 +10,7 @@ import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useTranslator } from '@/hooks/useTranslator';
 import { TRANSLATOR_LANGS } from '@/services/constants';
-import { isCustomTranslatorAllowed } from '@/utils/access';
+
 import {
   UseTranslatorOptions,
   getTranslatorDisplayLabel,
@@ -98,7 +98,7 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
   const handleProviderChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
     const requestedProvider = event.target.value;
     const availableTranslators = getTranslators().filter((t) =>
-      isTranslatorAvailable(t, !!token, isCustomTranslatorAllowed(token)),
+      isTranslatorAvailable(t, !!token, true),
     );
     const selectedTranslator =
       availableTranslators.find((t) => t.name === requestedProvider) || availableTranslators[0]!;
@@ -110,7 +110,7 @@ const TranslatorPopup: React.FC<TranslatorPopupProps> = ({
   };
 
   useEffect(() => {
-    const hasPremium = isCustomTranslatorAllowed(token);
+    const hasPremium = true;
     const availableProviders = translators.map((t) => ({
       name: t.name,
       label: getTranslatorDisplayLabel(t, !!token, hasPremium, _),

@@ -24,7 +24,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 
 import { useEnv } from '@/context/EnvContext';
-import { useAuth } from '@/context/AuthContext';
+
 import { useTranslation } from '@/hooks/useTranslation';
 import { useFileSelector } from '@/hooks/useFileSelector';
 import { useCustomDictionaryStore } from '@/store/customDictionaryStore';
@@ -33,7 +33,7 @@ import {
   getLLMTranslators,
   useCustomTranslatorStore,
 } from '@/store/customTranslatorStore';
-import { isCustomTranslatorAllowed } from '@/utils/access';
+
 import { eventDispatcher } from '@/utils/event';
 import { evictProvider, isSystemDictionaryEnabled } from '@/services/dictionaries/registry';
 import { getContextTranslator } from '@/services/dictionaries/providers/contextProvider';
@@ -306,9 +306,9 @@ const CustomDictionaries: React.FC<CustomDictionariesProps> = ({ onBack }) => {
   // The context dictionary asks one of the user's OpenAI-compatible custom
   // translators (#5544), which are a premium feature. Subscribing to the
   // translators re-renders the row when one is added or removed.
-  const { token } = useAuth();
+
   useCustomTranslatorStore((s) => s.translators);
-  const hasPremium = isCustomTranslatorAllowed(token);
+  const hasPremium = true;
   const llmTranslators = getLLMTranslators();
   const contextTranslator = hasPremium ? getContextTranslator() : undefined;
   const prompts = useCustomTranslatorStore((s) => s.prompts).filter((p) => !p.deletedAt);

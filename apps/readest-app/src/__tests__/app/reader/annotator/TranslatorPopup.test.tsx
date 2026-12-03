@@ -216,10 +216,10 @@ describe('TranslatorPopup provider list', () => {
     ];
   });
 
-  it('relabels custom translators when the session gains premium', async () => {
+  it('shows custom translators without a Premium label', async () => {
     mockToken = 'readest-token';
     const { rerender } = await renderPopup();
-    expect(await screen.findByRole('option', { name: 'Ollama (Premium)' })).toBeTruthy();
+    expect(await screen.findByRole('option', { name: 'Ollama' })).toBeTruthy();
 
     mockToken = 'premium-token';
     const { default: TranslatorPopup } = await import(

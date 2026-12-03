@@ -491,13 +491,13 @@ describe('CustomDictionaries — context dictionary (#5544)', () => {
     expect(screen.queryByRole('combobox', { name: 'AI Translator' })).toBeNull();
   });
 
-  it('cannot be enabled without premium, and says so with a Premium badge', () => {
+  it('enables custom dictionaries without a Premium badge', () => {
     platform.premium = false;
     useCustomTranslatorStore.setState({ translators: [llm('a')], loaded: true });
     seedSettings(contextSettings);
     const { container } = render(<CustomDictionaries onBack={() => {}} />);
-    expect(getToggles(container)[0]!.disabled).toBe(true);
-    expect(screen.getByText('Premium', { exact: true })).toBeTruthy();
+    expect(getToggles(container)[0]!.disabled).toBe(false);
+    expect(screen.queryByText('Premium', { exact: true })).toBeNull();
     expect(screen.queryByText('Requires Readest Premium.')).toBeNull();
   });
 
