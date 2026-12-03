@@ -1,6 +1,13 @@
 import clsx from 'clsx';
 import React, { useEffect, useState } from 'react';
-import { PiUserCircle, PiUserCircleCheck, PiGear, PiChartBar, PiCardsThree } from 'react-icons/pi';
+import {
+  PiUserCircle,
+  PiUserCircleCheck,
+  PiGear,
+  PiChartBar,
+  PiCardsThree,
+  PiQuotes,
+} from 'react-icons/pi';
 import { PiSun, PiMoon } from 'react-icons/pi';
 import { TbSunMoon } from 'react-icons/tb';
 import { MdCloudSync, MdSync, MdSyncProblem, MdOutlineSensors } from 'react-icons/md';
@@ -419,6 +426,14 @@ const SettingsMenu: React.FC<SettingsMenuProps> = ({ onPullLibrary, setIsDropdow
                 : TbSunMoon
         }
         onClick={cycleThemeMode}
+      />
+      <MenuItem
+        label={_('Quotes Library')}
+        Icon={PiQuotes}
+        onClick={() => {
+          router.push('/quotes');
+          setIsDropdownOpen?.(false);
+        }}
       />
       <MenuItem label={_('Reading Statistics')} Icon={PiChartBar} onClick={openReadingStats} />
       <MenuItem label={_('Vocabulary')} Icon={PiCardsThree} onClick={openVocabulary} />
