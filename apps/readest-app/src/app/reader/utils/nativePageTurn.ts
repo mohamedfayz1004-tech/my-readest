@@ -182,9 +182,10 @@ export class NativePageTurn extends CapturedPageTurn {
       void ack.finally(() => this.#cancellations.delete(ack));
     };
     signal?.addEventListener('abort', cancel, { once: true });
-    let restore: void | (() => void | Promise<void>) = undefined;
+    let restore: (() => void | Promise<void>) | undefined;
     try {
-      restore = await this.host.preparePixelCapture?.();
+      const restoreFn = await this.host.preparePixelCapture?.();
+      if (typeof restoreFn === 'function') restore = restoreFn;
       if (signal?.aborted || generation !== this.#generation || !this.#allowed()) return false;
       // Android picks its paper surface for this column count before the upload.
       const columns = this.host.getColumnCount?.() ?? 1;

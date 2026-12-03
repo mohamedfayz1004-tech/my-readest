@@ -59,7 +59,9 @@ describe('recognizePage', () => {
   it('uses a usable text layer without running OCR', async () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
       drawImage: () => {},
-      getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        data: new Uint8ClampedArray(w * h * 4).fill(255),
+      }),
     } as unknown as CanvasRenderingContext2D);
     const provider = makeProvider();
     const outcome = await recognizePage({
@@ -77,7 +79,9 @@ describe('recognizePage', () => {
   it('runs OCR on a scanned page and returns words and boxes', async () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
       drawImage: () => {},
-      getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        data: new Uint8ClampedArray(w * h * 4).fill(0),
+      }),
     } as unknown as CanvasRenderingContext2D);
     const provider = makeProvider();
     const outcome = await recognizePage({
@@ -98,11 +102,15 @@ describe('recognizePage', () => {
   it('keeps the text layer when OCR fails', async () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
       drawImage: () => {},
-      getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        data: new Uint8ClampedArray(w * h * 4).fill(0),
+      }),
     } as unknown as CanvasRenderingContext2D);
-    const provider = makeProvider(vi.fn(async () => {
-      throw new Error('worker crashed');
-    }));
+    const provider = makeProvider(
+      vi.fn(async () => {
+        throw new Error('worker crashed');
+      }),
+    );
     const outcome = await recognizePage({
       doc,
       pageNumber: 1,
@@ -117,7 +125,9 @@ describe('recognizePage', () => {
   it('caches OCR results and skips a second recognition', async () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
       drawImage: () => {},
-      getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        data: new Uint8ClampedArray(w * h * 4).fill(0),
+      }),
     } as unknown as CanvasRenderingContext2D);
     const cache = new OCRCache({ version: 'test' });
     const provider = makeProvider();
@@ -139,7 +149,9 @@ describe('recognizePage', () => {
   it('maps result boxes into the display viewport when provided', async () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
       drawImage: () => {},
-      getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        data: new Uint8ClampedArray(w * h * 4).fill(0),
+      }),
     } as unknown as CanvasRenderingContext2D);
     const displayViewport = {
       width: 200,
