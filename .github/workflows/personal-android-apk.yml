@@ -83,9 +83,15 @@ jobs:
           pnpm tauri android init
           pnpm tauri icon ../../data/icons/readest-book.png
           git checkout .
-          openssl genpkey -algorithm RSA -out /tmp/personal.key 2048
+          keytool -genkeypair -v -keystore /tmp/personal.keystore -storetype PKCS12 \
+            -keyalg RSA -keysize 2048 -validity 10000 -alias personal \
+            -storepass personal -keypass personal -dname "CN=Personal,O=Personal,C=EG"
+          openssl pkcs12 -in /tmp/personal.keystore -nodes -nocerts \
+            -passin pass:personal -out /tmp/personal.key
           openssl base64 -A -in /tmp/personal.key -out /tmp/personal.key.b64
-          echo "TAURI_SIGNING_PRIVATE_KEY=$(cat /tmp/personal.key.b64)" >> "$GITHUB_ENV"
+          export TAURI_SIGNING_PRIVATE_KEY="$(cat /tmp/personal.key.b64)"
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=personal
+          echo "TAURI_SIGNING_PRIVATE_KEY=$TAURI_SIGNING_PRIVATE_KEY" >> "$GITHUB_ENV"
           echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=personal" >> "$GITHUB_ENV"
           pnpm tauri android build --release --target aarch64
           APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*-release.apk' | head -n 1)
