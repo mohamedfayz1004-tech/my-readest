@@ -799,6 +799,23 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [progress]);
 
+  // Re-apply the active TTS highlight when the tab regains focus or the viewport
+  // resizes (Android system bars toggling, device rotation). Only re-applies
+  // while TTS is playing or paused — never clears while reading continues.
+  useEffect(() => {
+    const ttsController = ttsControllerRef.current;
+    if (!ttsController) return;
+    if (ttsController.state === 'stopped') return;
+    const reapply = () => ttsController.reapplyCurrentHighlight();
+    document.addEventListener('visibilitychange', reapply);
+    window.addEventListener('resize', reapply);
+    return () => {
+      document.removeEventListener('visibilitychange', reapply);
+      window.removeEventListener('resize', reapply);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ttsController]);
+
   // Location tracking — keep followingTTSLocationRef in sync with showBackToCurrentTTSLocation
   useEffect(() => {
     if (showBackToCurrentTTSLocation) {

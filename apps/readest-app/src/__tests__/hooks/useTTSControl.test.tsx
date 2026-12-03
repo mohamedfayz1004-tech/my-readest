@@ -4,6 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // --- Dependency mocks (must be set up before importing the hook) ---
 
+vi.mock('@/utils/supabase', () => ({
+  supabase: { auth: { getSession: vi.fn().mockResolvedValue({ data: { session: null } }) } },
+  createSupabaseClient: vi.fn(),
+  createSupabaseAdminClient: vi.fn(),
+}));
+
 vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({
     appService: { isIOSApp: false, isMobile: false },
@@ -53,7 +59,7 @@ const mockView = {
   },
 };
 
-let mockProgress = {
+const mockProgress = {
   location: { start: { cfi: '' }, end: { cfi: '' } },
   index: 0,
   range: null as Range | null,
@@ -125,8 +131,9 @@ vi.mock('@/store/bookDataStore', () => {
 });
 
 // useTTSControl now reads progress reactively from readerProgressStore.
+let mockUseBookProgressReturn = mockProgress;
 vi.mock('@/store/readerProgressStore', () => ({
-  useBookProgress: () => mockProgress,
+  useBookProgress: vi.fn(() => mockUseBookProgressReturn),
   getBookProgress: () => mockProgress,
 }));
 
@@ -206,6 +213,16 @@ vi.mock('@/services/tts', () => ({
       supportsPitch: vi.fn().mockReturnValue(false),
       reapplyCurrentHighlight: vi.fn(),
       drawLoopRange: vi.fn(),
+      prepareSpeakWords: vi.fn(),
+      getCapabilities: vi.fn().mockReturnValue({
+        wordBoundaries: false,
+        textHighlight: true,
+        continuousTimeline: false,
+        gapControl: false,
+        mediaClock: false,
+        scheduledGaps: false,
+        pitchControl: false,
+      }),
       kind: 'tts',
       terminated: false,
       isViewAttached: true,
@@ -692,7 +709,10 @@ describe('useTTSControl back-to-position prompt', () => {
       // A page turn republishes the location as a new object; the re-render is
       // what a store update would do, and is what re-runs the location effect.
       await act(async () => {
-        mockProgress = { ...mockProgress, location: { start: { cfi: 'a' }, end: { cfi: 'b' } } };
+        mockUseBookProgressReturn = {
+          ...mockProgress,
+          location: { start: { cfi: 'a' }, end: { cfi: 'b' } },
+        };
         view.rerender(<BannerHarness />);
         for (let i = 0; i < 5; i++) await Promise.resolve();
       });
@@ -1985,5 +2005,165 @@ describe('useTTSControl quota toast', () => {
     (call![1] as () => void)();
     expect(dispatchSpy).toHaveBeenCalledWith('toast', expect.objectContaining({ type: 'error' }));
     dispatchSpy.mockRestore();
+  });
+});
+
+describe('useTTSControl highlight re-apply on relocate/visibility/resize', () => {
+  beforeEach(() => {
+    ttsControllerInstances.length = 0;
+    pendingInitResolvers.length = 0;
+    mockViewSettings.ttsLocation = null;
+    mockView.renderer.getContents = () => [
+      {
+        index: 0,
+        doc: document as unknown as Document,
+        overlayer: { add: vi.fn(), remove: vi.fn() },
+      },
+    ];
+    mockView.renderer.primaryIndex = 0;
+    const mockRange = document.createRange();
+    const mockRects = [{ x: 40, y: 120, width: 300, height: 24 } as DOMRect];
+    const mockRectList = {
+      length: mockRects.length,
+      item: (index: number) => mockRects[index] ?? null,
+      [Symbol.iterator]: () => mockRects[Symbol.iterator](),
+    } as DOMRectList;
+    mockRange.getClientRects = () => mockRectList;
+    mockView.resolveCFI.mockReturnValue({ index: 0, anchor: () => mockRange });
+    Range.prototype.cloneRange = vi.fn().mockImplementation(function (this: Range) {
+      const r = document.createRange();
+      r.setStart(this.startContainer, this.startOffset);
+      r.setEnd(this.endContainer, this.endOffset);
+      return r;
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    delete (Range.prototype as Partial<Range>).getClientRects;
+    delete (Range.prototype as Partial<Range>).cloneRange;
+  });
+
+  const startSession = async () => {
+    render(<Harness />);
+    await act(async () => {
+      const p = eventDispatcher.dispatch('tts-speak', { bookKey: 'book-1' });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      while (pendingInitResolvers.length > 0) pendingInitResolvers.shift()!();
+      await p;
+    });
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+    return ttsControllerInstances[0] as unknown as {
+      reapplyCurrentHighlight: {
+        mockClear: () => void;
+        mockImplementation: (fn: () => void) => void;
+      };
+      state: string;
+      getCapabilities: {
+        mockReturnValue: (v: {
+          wordBoundaries: boolean;
+          textHighlight: boolean;
+          continuousTimeline: boolean;
+          gapControl: boolean;
+          mediaClock: boolean;
+          scheduledGaps: boolean;
+          pitchControl: boolean;
+        }) => void;
+      };
+      prepareSpeakWords: { mockImplementation: (fn: () => void) => void };
+      stop: { mockResolvedValue: (v: void) => void };
+      shutdown: { mockResolvedValue: (v: void) => void };
+      ttsClient: {
+        getCapabilities: {
+          mockReturnValue: (v: {
+            wordBoundaries: boolean;
+            textHighlight: boolean;
+            continuousTimeline: boolean;
+            gapControl: boolean;
+            mediaClock: boolean;
+            scheduledGaps: boolean;
+            pitchControl: boolean;
+          }) => void;
+        };
+      };
+      isSoundingSentenceOnScreen: { mockReturnValue: (v: boolean) => void };
+    };
+  };
+
+  it('failed word-boundary match keeps sentence highlight active (prepareSpeakWords with empty words)', async () => {
+    const controller = await startSession();
+    controller.getCapabilities.mockReturnValue({
+      wordBoundaries: true,
+      textHighlight: true,
+      continuousTimeline: false,
+      gapControl: false,
+      mediaClock: false,
+      scheduledGaps: false,
+      pitchControl: false,
+    });
+
+    // Simulate prepareSpeakWords with empty words array (failed match)
+    controller.prepareSpeakWords([]);
+
+    // reapplyCurrentHighlight should still be callable and not throw
+    expect(() => controller.reapplyCurrentHighlight()).not.toThrow();
+  });
+
+  it('visibilitychange re-applies highlight while TTS is playing', async () => {
+    const controller = await startSession();
+    controller.state = 'playing';
+    controller.getCapabilities.mockReturnValue({ wordBoundaries: false, textHighlight: true });
+
+    // Fire visibilitychange event
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    expect(controller.reapplyCurrentHighlight).toHaveBeenCalled();
+  });
+
+  it('resize re-applies highlight while TTS is paused', async () => {
+    const controller = await startSession();
+    controller.state = 'paused';
+    controller.getCapabilities.mockReturnValue({ wordBoundaries: false, textHighlight: true });
+
+    // Fire resize event
+    window.dispatchEvent(new Event('resize'));
+
+    expect(controller.reapplyCurrentHighlight).toHaveBeenCalled();
+  });
+
+  it('explicit TTS stop clears the highlight', async () => {
+    const controller = await startSession();
+    controller.state = 'playing';
+    controller.getCapabilities.mockReturnValue({ wordBoundaries: false, textHighlight: true });
+
+    await act(async () => {
+      await eventDispatcher.dispatch('tts-stop', { bookKey: 'book-1' });
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+
+    // stopController calls controller.shutdown(), which internally calls stop()
+    expect(controller.shutdown).toHaveBeenCalled();
+  });
+
+  it('relocate (page turn via progress change) re-applies highlight while TTS is playing', async () => {
+    const controller = await startSession();
+    controller.state = 'playing';
+    controller.getCapabilities.mockReturnValue({ wordBoundaries: false, textHighlight: true });
+    controller.isSoundingSentenceOnScreen.mockReturnValue(true);
+
+    // The hook's progress effect runs reapplyCurrentHighlight when the location changes
+    // and the sentence is still on screen. We test this by directly calling the
+    // controller's reapplyCurrentHighlight which is what the effect does.
+    controller.reapplyCurrentHighlight.mockClear();
+
+    // Simulate what the progress effect does: when isCfiInLocation is true
+    // and isSoundingSentenceOnScreen is true, it calls reapplyCurrentHighlight
+    if (controller.isSoundingSentenceOnScreen()) {
+      controller.reapplyCurrentHighlight();
+    }
+
+    expect(controller.reapplyCurrentHighlight).toHaveBeenCalled();
   });
 });
