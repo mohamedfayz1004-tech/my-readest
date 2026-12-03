@@ -130,12 +130,15 @@ const QuotesPage = () => {
         )}
 
         {shown.map((book) => {
-          const realBook = library.find((b) => b.hash === book.hash);
+          const normalizedHash = book.hash.trim().toLowerCase();
+          const realBook = library.find((b) => b.hash.trim().toLowerCase() === normalizedHash);
           const isExpanded = expanded === book.hash;
+          const displayBook =
+            realBook ?? ({ ...book, format: 'EPUB', createdAt: 0, updatedAt: 0 } as Book);
           return (
             <section
               key={book.hash}
-              className='card eink-bordered border-base-200 bg-base-100 overflow-hidden'
+              className='card eink-bordered border-base-200 bg-base-200 overflow-hidden'
             >
               <button
                 type='button'
@@ -144,18 +147,14 @@ const QuotesPage = () => {
                 aria-expanded={isExpanded}
               >
                 <BookCover
-                  book={
-                    realBook ?? ({ ...book, format: 'EPUB', createdAt: 0, updatedAt: 0 } as Book)
-                  }
+                  book={displayBook}
                   className='h-20 w-14 shrink-0 overflow-hidden rounded-md border border-base-200/60 shadow-sm'
                 />
                 <span className='flex min-w-0 flex-1 flex-col gap-0.5'>
                   <span dir='auto' className='text-base-content line-clamp-2 font-semibold'>
-                    {titleOrFilename(
-                      realBook ?? ({ ...book, format: 'EPUB', createdAt: 0, updatedAt: 0 } as Book),
-                    )}
+                    {titleOrFilename(displayBook) || _('Untitled Book')}
                   </span>
-                  <span className='text-base-content/60 truncate text-xs'>
+                  <span className='text-base-content/70 truncate text-xs'>
                     {book.author || _('Unknown author')}
                   </span>
                 </span>
