@@ -246,8 +246,13 @@ const FoliateViewer: React.FC<{
   const isViewCreated = useRef(false);
   const doubleClickDisabled = useRef(!!viewSettings?.disableDoubleClick);
   const [toastMessage, setToastMessage] = useState('');
-  const [ocrStatus, setOcrStatus] = useState<{ text: string; error: boolean } | null>(null);
+  const [ocrStatus, setOcrStatus] = useState<{
+    text: string;
+    error: boolean;
+    progress: number;
+  } | null>(null);
   const lastOcrSection = useRef(0);
+  const ocrReadyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loading, setLoading] = useState(false);
   const [navigating, setNavigating] = useState(false);
   const navSpinnerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -345,11 +350,13 @@ const FoliateViewer: React.FC<{
         provider,
         signal,
         onProgress: (progress) => {
-          if (!signal.aborted)
-            setOcrStatus({
-              text: `OCR p.${sectionIndex + 1} ${Math.round(progress.progress * 100)}%`,
-              error: false,
-            });
+          if (signal.aborted) return;
+          const percent = Math.round(progress.progress * 100);
+          setOcrStatus({
+            text: `Scanning page ${sectionIndex + 1} — ${percent}%`,
+            error: false,
+            progress: percent,
+          });
         },
       });
       if (signal.aborted) return null;
@@ -419,9 +426,15 @@ const FoliateViewer: React.FC<{
       const signal = current.signal;
       (doc as { __ocrSectionIndex?: number }).__ocrSectionIndex = sectionIndex;
       lastOcrSection.current = sectionIndex;
-      setOcrStatus({ text: `OCR p.${sectionIndex + 1} loading...`, error: false });
+      if (ocrReadyTimer.current) clearTimeout(ocrReadyTimer.current);
+      setOcrStatus({ text: 'Loading OCR engine…', error: false, progress: 0 });
       const cached = await cache.get(bookKey, sectionIndex + 1);
       if (cached) {
+        setOcrStatus({ text: 'Ready', error: false, progress: 100 });
+        ocrReadyTimer.current = setTimeout(
+          () => setOcrStatus((s) => (s?.text === 'Ready' ? null : s)),
+          1200,
+        );
         const page = await book.getPDFPage!(sectionIndex);
         const vp =
           (doc as { __ocrDisplayViewport?: never }).__ocrDisplayViewport ??
@@ -445,15 +458,24 @@ const FoliateViewer: React.FC<{
               const result = await render(sectionIndex, doc, signal);
               if (result?.ok) preload(sectionIndex);
               setOcrStatus({
-                text: result?.ok
-                  ? `OCR p.${sectionIndex + 1} ${result.outcome.result?.words.length ?? 0} words`
-                  : 'OCR: no text layer',
+                text: result?.ok ? 'Ready' : 'OCR: no text layer',
                 error: false,
+                progress: result?.ok ? 100 : 0,
               });
+              if (result?.ok) {
+                ocrReadyTimer.current = setTimeout(
+                  () => setOcrStatus((s) => (s?.text === 'Ready' ? null : s)),
+                  1200,
+                );
+              }
               resolve(!!result?.ok);
             } catch (error) {
               const message = error instanceof Error ? error.message : String(error);
-              setOcrStatus({ text: `OCR error: ${message.slice(0, 80)}`, error: true });
+              setOcrStatus({
+                text: `OCR error: ${message.slice(0, 80)}`,
+                error: true,
+                progress: 0,
+              });
               resolve(false);
             }
           },
@@ -467,7 +489,11 @@ const FoliateViewer: React.FC<{
           id: `book-${page}`,
           priority: 2,
           run: async () => {
-            setOcrStatus({ text: `OCR ${page}/${total}`, error: false });
+            setOcrStatus({
+              text: `Book OCR: ${page}/${total}`,
+              error: false,
+              progress: Math.round((page / Math.max(total, 1)) * 100),
+            });
             await new Promise((r) => setTimeout(r, 200));
             if (await cache.get(bookKey, page)) return;
             try {
@@ -487,6 +513,7 @@ const FoliateViewer: React.FC<{
 
     return () => {
       current.abort();
+      if (ocrReadyTimer.current) clearTimeout(ocrReadyTimer.current);
       provider.terminate();
       book.ocrPage = undefined;
       book.ocrCancel = undefined;
@@ -2040,6 +2067,8 @@ const FoliateViewer: React.FC<{
       <PositionFollowers bookKey={bookKey} viewRef={viewRef} />
       {ocrStatus && (
         <div
+          role='status'
+          aria-live='polite'
           className={clsx(
             'pointer-events-none absolute bottom-2 left-2 z-20 rounded px-2 py-1 text-xs',
             ocrStatus.error ? 'bg-red-600/90 text-white' : 'bg-black/70 text-white',
@@ -2064,8 +2093,8 @@ const FoliateViewer: React.FC<{
               <span className='ms-2 inline-block h-2 w-2 animate-spin rounded-full border border-white border-t-transparent' />
               <span className='mt-1 block h-0.5 w-full bg-white/20'>
                 <span
-                  className='block h-full bg-white'
-                  style={{ width: `${ocrStatus.text.match(/(\d+)%/)?.[1] ?? 0}%` }}
+                  className='block h-full bg-white transition-[width] duration-150'
+                  style={{ width: `${ocrStatus.progress}%` }}
                 />
               </span>
               <span className='ms-2 inline-flex gap-1'>
@@ -2086,6 +2115,16 @@ const FoliateViewer: React.FC<{
                   onClick={() => (bookData?.book as { ocrPause?: () => void })?.ocrPause?.()}
                 >
                   Pause
+                </button>
+                <button
+                  type='button'
+                  className='pointer-events-auto rounded bg-white/20 px-1'
+                  onClick={() => {
+                    (bookData?.book as { ocrCancel?: () => void })?.ocrCancel?.();
+                    setOcrStatus(null);
+                  }}
+                >
+                  Cancel
                 </button>
               </span>
             </>
