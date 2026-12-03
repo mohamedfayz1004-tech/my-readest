@@ -93,7 +93,7 @@ jobs:
           export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=personal
           echo "TAURI_SIGNING_PRIVATE_KEY=$TAURI_SIGNING_PRIVATE_KEY" >> "$GITHUB_ENV"
           echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=personal" >> "$GITHUB_ENV"
-          pnpm tauri android build --release --target aarch64
+          pnpm tauri android build --apk --target aarch64
           APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*-release.apk' | head -n 1)
           test -n "$APK"
           echo "APK=$PWD/$APK" >> "$GITHUB_ENV"
