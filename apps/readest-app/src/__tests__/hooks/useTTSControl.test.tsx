@@ -2056,39 +2056,16 @@ describe('useTTSControl highlight re-apply on relocate/visibility/resize', () =>
       for (let i = 0; i < 5; i++) await Promise.resolve();
     });
     return ttsControllerInstances[0] as unknown as {
-      reapplyCurrentHighlight: {
-        mockClear: () => void;
-        mockImplementation: (fn: () => void) => void;
-      };
+      reapplyCurrentHighlight: ReturnType<typeof vi.fn>;
       state: string;
-      getCapabilities: {
-        mockReturnValue: (v: {
-          wordBoundaries: boolean;
-          textHighlight: boolean;
-          continuousTimeline: boolean;
-          gapControl: boolean;
-          mediaClock: boolean;
-          scheduledGaps: boolean;
-          pitchControl: boolean;
-        }) => void;
-      };
-      prepareSpeakWords: { mockImplementation: (fn: () => void) => void };
-      stop: { mockResolvedValue: (v: void) => void };
-      shutdown: { mockResolvedValue: (v: void) => void };
+      getCapabilities: ReturnType<typeof vi.fn>;
+      prepareSpeakWords: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
+      shutdown: ReturnType<typeof vi.fn>;
       ttsClient: {
-        getCapabilities: {
-          mockReturnValue: (v: {
-            wordBoundaries: boolean;
-            textHighlight: boolean;
-            continuousTimeline: boolean;
-            gapControl: boolean;
-            mediaClock: boolean;
-            scheduledGaps: boolean;
-            pitchControl: boolean;
-          }) => void;
-        };
+        getCapabilities: ReturnType<typeof vi.fn>;
       };
-      isSoundingSentenceOnScreen: { mockReturnValue: (v: boolean) => void };
+      isSoundingSentenceOnScreen: ReturnType<typeof vi.fn>;
     };
   };
 
@@ -2102,6 +2079,7 @@ describe('useTTSControl highlight re-apply on relocate/visibility/resize', () =>
       mediaClock: false,
       scheduledGaps: false,
       pitchControl: false,
+      liveRateChange: false,
     });
 
     // Simulate prepareSpeakWords with empty words array (failed match)
@@ -2114,7 +2092,16 @@ describe('useTTSControl highlight re-apply on relocate/visibility/resize', () =>
   it('visibilitychange re-applies highlight while TTS is playing', async () => {
     const controller = await startSession();
     controller.state = 'playing';
-    controller.getCapabilities.mockReturnValue({ wordBoundaries: false, textHighlight: true });
+    controller.getCapabilities.mockReturnValue({
+      wordBoundaries: false,
+      textHighlight: true,
+      continuousTimeline: false,
+      gapControl: false,
+      mediaClock: false,
+      scheduledGaps: false,
+      pitchControl: false,
+      liveRateChange: false,
+    });
 
     // Fire visibilitychange event
     document.dispatchEvent(new Event('visibilitychange'));
@@ -2125,7 +2112,16 @@ describe('useTTSControl highlight re-apply on relocate/visibility/resize', () =>
   it('resize re-applies highlight while TTS is paused', async () => {
     const controller = await startSession();
     controller.state = 'paused';
-    controller.getCapabilities.mockReturnValue({ wordBoundaries: false, textHighlight: true });
+    controller.getCapabilities.mockReturnValue({
+      wordBoundaries: false,
+      textHighlight: true,
+      continuousTimeline: false,
+      gapControl: false,
+      mediaClock: false,
+      scheduledGaps: false,
+      pitchControl: false,
+      liveRateChange: false,
+    });
 
     // Fire resize event
     window.dispatchEvent(new Event('resize'));
@@ -2136,7 +2132,16 @@ describe('useTTSControl highlight re-apply on relocate/visibility/resize', () =>
   it('explicit TTS stop clears the highlight', async () => {
     const controller = await startSession();
     controller.state = 'playing';
-    controller.getCapabilities.mockReturnValue({ wordBoundaries: false, textHighlight: true });
+    controller.getCapabilities.mockReturnValue({
+      wordBoundaries: false,
+      textHighlight: true,
+      continuousTimeline: false,
+      gapControl: false,
+      mediaClock: false,
+      scheduledGaps: false,
+      pitchControl: false,
+      liveRateChange: false,
+    });
 
     await act(async () => {
       await eventDispatcher.dispatch('tts-stop', { bookKey: 'book-1' });
@@ -2150,7 +2155,16 @@ describe('useTTSControl highlight re-apply on relocate/visibility/resize', () =>
   it('relocate (page turn via progress change) re-applies highlight while TTS is playing', async () => {
     const controller = await startSession();
     controller.state = 'playing';
-    controller.getCapabilities.mockReturnValue({ wordBoundaries: false, textHighlight: true });
+    controller.getCapabilities.mockReturnValue({
+      wordBoundaries: false,
+      textHighlight: true,
+      continuousTimeline: false,
+      gapControl: false,
+      mediaClock: false,
+      scheduledGaps: false,
+      pitchControl: false,
+      liveRateChange: false,
+    });
     controller.isSoundingSentenceOnScreen.mockReturnValue(true);
 
     // The hook's progress effect runs reapplyCurrentHighlight when the location changes
