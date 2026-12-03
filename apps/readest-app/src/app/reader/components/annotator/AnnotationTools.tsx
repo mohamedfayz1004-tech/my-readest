@@ -1,6 +1,7 @@
 import { IconType } from 'react-icons';
 import { FiSearch } from 'react-icons/fi';
 import { FiCopy } from 'react-icons/fi';
+import { FiPlay } from 'react-icons/fi';
 import { FiLink } from 'react-icons/fi';
 import { FiShare } from 'react-icons/fi';
 import { MdQrCode2 } from 'react-icons/md';
@@ -143,6 +144,13 @@ export const annotationToolButtons = createAnnotationToolButtons([
     label: _('Quote Card'),
     tooltip: _('Create a quote card image from the selection'),
     Icon: FiImage,
+  },
+  {
+    type: 'moveTo',
+    label: _('MOVE TO'),
+    tooltip: _('Start reading aloud from the selection'),
+    Icon: FiPlay,
+    quickAction: false,
   },
 ]);
 

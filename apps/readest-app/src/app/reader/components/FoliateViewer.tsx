@@ -353,6 +353,8 @@ const FoliateViewer: React.FC<{
       ocrClearCache?: () => Promise<void>;
       ocrSetLang?: (lang: 'ar' | 'en') => void;
       getPDFPage?: (index: number) => Promise<unknown>;
+      /** Resolved pdf.js PDFDocumentProxy; implements `.getPage(pageNumber)`. */
+      getPDFDoc?: () => unknown;
       primaryLanguage?: string;
     } | null;
     const meta = bookData?.book;
@@ -370,6 +372,10 @@ const FoliateViewer: React.FC<{
       skipMarginalia:
         (viewSettings as { ocrSkipMarginalia?: boolean } | undefined)?.ocrSkipMarginalia !== false,
     };
+    // The resolved pdf.js PDFDocumentProxy: the only object with `.getPage`.
+    // The foliate `BookDoc` (this `book`) is NOT a PDFDocumentProxy, so it must
+    // never be passed as OCR's `doc`. Capture once; stable for the book.
+    const pdfDoc = book.getPDFDoc?.();
     let current = new AbortController();
     let ocrPages = 0;
     let ocrWords = 0;
@@ -389,7 +395,7 @@ const FoliateViewer: React.FC<{
       const page = await book.getPDFPage!(sectionIndex);
       if (!page || signal.aborted) return null;
       const { outcome, pdfBoxes } = await recognizePDFPage({
-        doc: book as never,
+        doc: pdfDoc as never,
         pageNumber: sectionIndex + 1,
         textItems: collectTextItems(doc),
         expectedScripts: scriptsFor(),
@@ -433,7 +439,7 @@ const FoliateViewer: React.FC<{
             if (await cache.get(bookKey, page)) return;
             try {
               await recognizePDFPage({
-                doc: book as never,
+                doc: pdfDoc as never,
                 pageNumber: page,
                 textItems: [],
                 expectedScripts: scriptsFor(),
@@ -564,7 +570,7 @@ const FoliateViewer: React.FC<{
             if (await cache.get(bookKey, page)) return;
             try {
               await recognizePDFPage({
-                doc: book as never,
+                doc: pdfDoc as never,
                 pageNumber: page,
                 textItems: [],
                 expectedScripts: scriptsFor(),
@@ -2011,6 +2017,9 @@ const FoliateViewer: React.FC<{
   ]);
 
   useEffect(() => {
+    // Android WebView long-press/double-tap already selects text natively; the
+    // double-tap-to-jump handler below fights it and breaks word selection.
+    if (appService?.isAndroidApp) return;
     const el = viewRef.current;
     if (!el) return;
     const jump = (x: number, y: number) => {

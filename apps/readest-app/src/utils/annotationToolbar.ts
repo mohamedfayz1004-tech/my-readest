@@ -28,6 +28,7 @@ export const ALL_ANNOTATION_TOOL_TYPES: AnnotationToolType[] = [
   'share',
   'shareqr',
   'quotecard',
+  'moveTo',
 ];
 
 // Default toolbar: the eight pre-existing tools in their original order.
@@ -47,6 +48,7 @@ export const DEFAULT_ANNOTATION_TOOLBAR_ITEMS: AnnotationToolType[] = [
   'translate',
   'tts',
   'proofread',
+  'moveTo',
 ];
 
 // Drop unknown/duplicate entries; fall back to the default when unset (a

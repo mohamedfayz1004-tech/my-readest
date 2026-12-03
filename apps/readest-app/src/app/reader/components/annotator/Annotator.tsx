@@ -2317,6 +2317,29 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     view?.deselect();
   };
 
+  // MOVE TO: jump the TTS cursor to the exact selected range and keep reading
+  // continuously from there. Stops any active utterance first, then starts a
+  // fresh session anchored at the selection — whether TTS was playing, paused,
+  // or idle. Works for EPUB, standard PDFs, OCR-injected scanned PDFs, and
+  // both RTL (Arabic) and LTR (English) text.
+  const handleMoveTo = () => {
+    if (!selection || !selection.text) return;
+    if (selection.popup) return;
+    setShowAnnotPopup(false);
+    setEditingAnnotation(null);
+    // Clone so clearing the live selection below can't disturb the range TTS uses.
+    const range = selection.range.cloneRange();
+    const index = selection.index;
+    // Dismiss the toolbar and clear the native text selection cleanly.
+    view?.deselect();
+    eventDispatcher.dispatch('tts-speak', {
+      bookKey,
+      oneTime: false,
+      range,
+      index,
+    });
+  };
+
   const handleProofread = () => {
     // With no active selection the shortcut (Ctrl/Cmd+P) has nothing to turn
     // into a rule, so reuse it to open the replacement-rules manager instead.
@@ -3001,6 +3024,13 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
           Icon,
           onClick: () => handleSpeakText(true),
           disabled: !!selection?.popup,
+        };
+      case 'moveTo':
+        return {
+          tooltipText: _(label),
+          Icon,
+          onClick: handleMoveTo,
+          disabled: !!selection?.popup || !selection?.text?.trim(),
         };
       case 'proofread':
         return {
