@@ -10,8 +10,6 @@ vi.mock('@/services/environment', () => ({ isTauriAppPlatform: () => true }));
 
 import { tryNativeParsePdf } from '@/utils/tauriPdfBridge';
 import { getBookDocPageCount } from '@/utils/book';
-import { recognizePDFPage } from '@/services/ocr/OCRService';
-import type { OCRPageResult } from '@/services/ocr/types';
 
 const XMP = `<?xpacket begin=""?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
@@ -182,11 +180,7 @@ describe('native PDF OCR adapter', () => {
   });
 
   it('getPDFDoc returns a PdfDocLike that getPage resolves', async () => {
-    const parsed = await tryNativeParsePdf(
-      '/sdcard/Books/example.pdf',
-      undefined,
-      'android',
-    );
+    const parsed = await tryNativeParsePdf('/sdcard/Books/example.pdf', undefined, 'android');
     const doc = parsed!.bookDoc as unknown as { getPDFDoc: () => PdfDocLike };
     const pdfDoc = doc.getPDFDoc();
     expect(typeof pdfDoc.getPage).toBe('function');
@@ -196,12 +190,12 @@ describe('native PDF OCR adapter', () => {
   });
 
   it('getPDFPage returns a PdfPageLike with working viewport', async () => {
-    const parsed = await tryNativeParsePdf(
-      '/sdcard/Books/example.pdf',
-      undefined,
-      'android',
-    );
-    const doc = parsed!.bookDoc as unknown as { getPDFPage: (index: number) => Promise<{ getViewport: (p: { scale: number; rotation: number }) => ViewportLike }> };
+    const parsed = await tryNativeParsePdf('/sdcard/Books/example.pdf', undefined, 'android');
+    const doc = parsed!.bookDoc as unknown as {
+      getPDFPage: (
+        index: number,
+      ) => Promise<{ getViewport: (p: { scale: number; rotation: number }) => ViewportLike }>;
+    };
     const page = await doc.getPDFPage(0);
     const viewport = page.getViewport({ scale: 1.5, rotation: 0 });
     expect(viewport.width).toBeGreaterThan(0);
@@ -209,11 +203,7 @@ describe('native PDF OCR adapter', () => {
   });
 
   it('render_pdf_page is invoked with correct payload', async () => {
-    const parsed = await tryNativeParsePdf(
-      '/sdcard/Books/example.pdf',
-      undefined,
-      'android',
-    );
+    const parsed = await tryNativeParsePdf('/sdcard/Books/example.pdf', undefined, 'android');
     const doc = parsed!.bookDoc as unknown as { getPDFDoc: () => PdfDocLike };
     const pdfDoc = doc.getPDFDoc();
     const page = await pdfDoc.getPage(0);
