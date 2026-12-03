@@ -6,7 +6,7 @@
 
 import { OCR_ASSETS } from './ocrAssets';
 import { canvasBoxToPdf, canvasBoxToDisplay, type ViewportLike } from './ocrGeometry';
-import { profileTextLayer } from './scannedPage';
+import { profileTextLayer, TEXT_LAYER_THRESHOLDS } from './scannedPage';
 import { inkRatioFromCanvas, renderPageToCanvas, type PdfDocLike } from './pdfRender';
 import type {
   OCRBBox,
@@ -101,6 +101,12 @@ export const recognizePage = async (params: RecognizePageParams): Promise<OCRPag
     return { source: 'text-layer', profile };
   }
 
+  // A genuinely empty page (blank, no visual content) needs no OCR. A scanned
+  // page with an image but no text layer still runs OCR.
+  if (profile.class === 'empty' && profile.inkRatio < TEXT_LAYER_THRESHOLDS.sparseInkRatio) {
+    return { source: 'text-layer', profile };
+  }
+
   if (params.cache && params.bookHash) {
     const cached = await params.cache.get<OCRPageResult>(params.bookHash, params.pageNumber);
     if (cached) return { source: 'ocr', profile, result: cached };
@@ -186,6 +192,12 @@ export const recognizePDFPage = async (params: RecognizePageParams): Promise<OCR
     });
 
     if (profile.class === 'usable') {
+      return { outcome: { source: 'text-layer', profile }, pdfBoxes: [], scale };
+    }
+
+    // A genuinely empty page (blank, no visual content) needs no OCR. A scanned
+    // page with an image but no text layer still runs OCR.
+    if (profile.class === 'empty' && profile.inkRatio < TEXT_LAYER_THRESHOLDS.sparseInkRatio) {
       return { outcome: { source: 'text-layer', profile }, pdfBoxes: [], scale };
     }
 

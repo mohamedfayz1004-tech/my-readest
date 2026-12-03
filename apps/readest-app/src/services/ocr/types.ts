@@ -93,7 +93,13 @@ export interface OCRProvider {
   terminate(): void;
 }
 
-export type TextLayerClass = 'empty' | 'corrupted' | 'sparse' | 'misordered' | 'usable';
+export type TextLayerClass =
+  | 'empty'
+  | 'corrupted'
+  | 'sparse'
+  | 'misordered'
+  | 'broken-arabic'
+  | 'usable';
 
 /** One pdf.js text item reduced to what the usability profile needs. */
 export interface TextLayerItem {
@@ -109,6 +115,8 @@ export interface TextLayerProfile {
   itemCount: number;
   charCount: number;
   wordCount: number;
+  letters: number;
+  arabicLetters: number;
   alnumRatio: number;
   replacementRatio: number;
   controlRatio: number;

@@ -48,7 +48,7 @@ import { findContentAtPoint } from '../utils/crossDocSelection';
 import { TesseractJsProvider } from '@/services/ocr/TesseractJsProvider';
 import { OCRCache } from '@/services/ocr/indexedDBCache';
 import { OCRQueue } from '@/services/ocr/OCRQueue';
-import { collectTextItems, injectOCRSpans } from '@/services/ocr/textLayer';
+import { collectTextItemsFromPage, injectOCRSpans } from '@/services/ocr/textLayer';
 import { useEinkMode } from '@/hooks/useEinkMode';
 import { bookOrbitProgressProvider } from '../hooks/bookOrbitProgressProvider';
 import { grimmoryProgressProvider } from '../hooks/grimmoryProgressProvider';
@@ -392,12 +392,20 @@ const FoliateViewer: React.FC<{
       ocrLangOverride ? [ocrLangOverride] : expectedScripts;
 
     const render = async (sectionIndex: number, doc: Document, signal: AbortSignal) => {
-      const page = await book.getPDFPage!(sectionIndex);
+      const page = (await book.getPDFPage!(sectionIndex)) as {
+        getTextContent: () => Promise<{ items: Array<{ str: string; transform: number[] }> }>;
+        getViewport: (p: { scale: number; rotation: number }) => { width: number; height: number };
+      };
       if (!page || signal.aborted) return null;
+      const viewport = page.getViewport({ scale: 1, rotation: 0 });
+      const textItems = await collectTextItemsFromPage(page, {
+        width: viewport.width,
+        height: viewport.height,
+      });
       const { outcome, pdfBoxes } = await recognizePDFPage({
         doc: pdfDoc as never,
         pageNumber: sectionIndex + 1,
-        textItems: collectTextItems(doc),
+        textItems,
         expectedScripts: scriptsFor(),
         provider,
         signal,
@@ -412,12 +420,7 @@ const FoliateViewer: React.FC<{
         },
       });
       if (signal.aborted) return null;
-      const displayViewport =
-        (doc as { __ocrDisplayViewport?: never }).__ocrDisplayViewport ??
-        (page as { getViewport: (p: { scale: number; rotation: number }) => never }).getViewport({
-          scale: 1,
-          rotation: 0,
-        });
+      const displayViewport = viewport as never;
       const ok = injectOCRSpans(doc, outcome, pdfBoxes, displayViewport, marginaliaOptions);
       if (ok) {
         (doc as { __ocrRerender?: (vp: never) => void }).__ocrRerender = (vp) => {
@@ -476,13 +479,15 @@ const FoliateViewer: React.FC<{
       if (sectionIndex === undefined) return;
       const entry = await cache.get(bookKey, sectionIndex + 1);
       if (!entry) return;
-      const page = await book.getPDFPage!(sectionIndex);
+      const page = (await book.getPDFPage!(sectionIndex)) as {
+        getViewport: (p: {
+          scale: number;
+          rotation: number;
+        }) => import('@/services/ocr/ocrGeometry').ViewportLike;
+      };
       const vp =
         (doc as { __ocrDisplayViewport?: never }).__ocrDisplayViewport ??
-        (page as { getViewport: (p: { scale: number; rotation: number }) => never }).getViewport({
-          scale: 1,
-          rotation: 0,
-        });
+        page.getViewport({ scale: 1, rotation: 0 });
       injectOCRSpans(
         doc,
         { source: 'ocr', profile: { class: 'empty' } as never, result: entry.result },
@@ -506,13 +511,15 @@ const FoliateViewer: React.FC<{
           () => setOcrStatus((s) => (s?.text === 'Ready' ? null : s)),
           1200,
         );
-        const page = await book.getPDFPage!(sectionIndex);
+        const page = (await book.getPDFPage!(sectionIndex)) as {
+          getViewport: (p: {
+            scale: number;
+            rotation: number;
+          }) => import('@/services/ocr/ocrGeometry').ViewportLike;
+        };
         const vp =
           (doc as { __ocrDisplayViewport?: never }).__ocrDisplayViewport ??
-          (page as { getViewport: (p: { scale: number; rotation: number }) => never }).getViewport({
-            scale: 1,
-            rotation: 0,
-          });
+          page.getViewport({ scale: 1, rotation: 0 });
         return injectOCRSpans(
           doc,
           { source: 'ocr', profile: { class: 'empty' } as never, result: cached.result },

@@ -1,16 +1,27 @@
 // Measurable PDF text-layer usability profiling (integration plan §1).
 //
 // Presence of a text layer is NOT the criterion: a scanned page can carry an
-// empty, corrupted, sparse or misordered layer. Only `empty`, `corrupted`,
-// `sparse` and `misordered` trigger the OCR fallback; a short but valid layer
-// (e.g. a mostly-white title page) stays on the text layer.
+// empty, corrupted, sparse or misordered layer. Only genuinely unusable layers
+// trigger the OCR fallback; short-but-valid layers (chapter titles,
+// dedications, copyright pages with a few clean words) stay on the text layer.
+//
+// `empty` means there is no meaningful text at all (blank page, or only a few
+// stray punctuation/page-number characters). A page with even a handful of
+// readable Latin or Arabic letters is never `empty` — it is `usable` and OCR
+// is skipped.
+//
+// `broken-arabic` means strong evidence of a corrupted Arabic text layer:
+// long Arabic text (>= 40 Arabic chars) with concatenated words / missing
+// spaces (high average Arabic token length) AND abnormal visual LTR layout.
+// Clean Arabic PDFs are never `broken-arabic`.
 
 import type { TextLayerClass, TextLayerItem, TextLayerProfile } from './types';
 
 /** Versioned thresholds. Bump `version` when any default changes. */
 export const TEXT_LAYER_THRESHOLDS = {
-  version: 2,
-  emptyCharCount: 20,
+  version: 3,
+  emptyCharCount: 0,
+  strayCharMax: 4,
   replacementRatio: 0.05,
   controlRatio: 0.1,
   alnumRatio: 0.5,
@@ -28,7 +39,7 @@ const ALNUM = /[\p{L}\p{N}]/gu;
 const CONTROL = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
 const WHITESPACE = /\s/gu;
 const PRESENTATION_FORMS = /[\uFB50-\uFDFF\uFE70-\uFEFF]/gu;
-const ARABIC_TOKEN = /\p{Script=Arabic}/u;
+const ARABIC_TOKEN = /\p{Script=Arabic}/gu;
 
 const SCRIPT_PATTERNS = {
   arabic: /\p{Script=Arabic}/gu,
@@ -119,24 +130,49 @@ export const arabicLtrRunRatio = (items: TextLayerItem[]): number => {
 
 export const classifyTextLayer = (profile: Omit<TextLayerProfile, 'class'>): TextLayerClass => {
   const t = TEXT_LAYER_THRESHOLDS;
-  if (profile.itemCount === 0 || profile.charCount < t.emptyCharCount) return 'empty';
+  // Truly empty: blank page, or only a few stray punctuation / page-number
+  // characters with no readable letters. Short-but-valid pages (chapter titles,
+  // dedications, copyright pages with 5-40 clean words) are NOT empty — they
+  // stay usable and OCR is skipped.
+  const strayPunctOnly =
+    profile.charCount > 0 && profile.charCount < t.strayCharMax && profile.letters === 0;
+  if (profile.charCount === 0 || strayPunctOnly) return 'empty';
+  // Broken Arabic layer: strong evidence of concatenated / missing-space
+  // Arabic text. Clean Arabic PDFs never reach here.
+  if (
+    profile.charCount >= 40 &&
+    profile.scriptFrac >= 0.8 &&
+    profile.arabicAvgTokenLength > t.arabicAvgTokenLength &&
+    profile.arabicLtrRunRatio > t.arabicLtrRunRatio
+  ) {
+    return 'broken-arabic';
+  }
   if (
     profile.replacementRatio > t.replacementRatio ||
     profile.controlRatio > t.controlRatio ||
     profile.alnumRatio < t.alnumRatio ||
-    profile.presentationFormsRatio > t.presentationFormsRatio ||
-    profile.arabicAvgTokenLength > t.arabicAvgTokenLength
+    profile.presentationFormsRatio > t.presentationFormsRatio
   ) {
     return 'corrupted';
   }
+  // Sparse layer: mostly ink, almost no readable text — a scanned page with an
+  // image but only stray page-number characters. Pages with any readable
+  // letters stay usable (short chapter titles, dedications, etc.).
   if (
+    profile.letters === 0 &&
     (profile.bboxCoverage < t.sparseBboxCoverage || profile.wordCount < t.sparseWordCount) &&
     profile.inkRatio > t.sparseInkRatio
   ) {
     return 'sparse';
   }
-  if (profile.orderScore < t.misorderedScore || profile.arabicLtrRunRatio > t.arabicLtrRunRatio)
-    return 'misordered';
+  // Misordered layer: visual text order doesn't match geometric order, but
+  // only for non-Arabic pages. Clean Arabic pages aren't flagged just because
+  // pdf.js emits RTL items in right-to-left visual order.
+  const normalArabic =
+    profile.scriptFrac >= 0.8 &&
+    profile.arabicAvgTokenLength > 0 &&
+    profile.arabicAvgTokenLength <= t.arabicAvgTokenLength;
+  if (profile.orderScore < t.misorderedScore && !normalArabic) return 'misordered';
   return 'usable';
 };
 
@@ -155,6 +191,7 @@ export const profileTextLayer = (input: ProfileInput): TextLayerProfile => {
   const charCount = text.replace(WHITESPACE, '').length;
   const wordCount = text.split(WHITESPACE).filter((word) => word.length > 0).length;
   const letters = countChars(text, LETTER);
+  const arabicLetters = countChars(text, ARABIC_TOKEN);
   const alnum = countChars(text, ALNUM);
   const expected = expectedScripts
     .map((script) => countChars(text, SCRIPT_PATTERNS[script]))
@@ -177,6 +214,8 @@ export const profileTextLayer = (input: ProfileInput): TextLayerProfile => {
     itemCount: items.length,
     charCount,
     wordCount,
+    letters,
+    arabicLetters,
     alnumRatio: charCount === 0 ? 0 : alnum / charCount,
     replacementRatio: charCount === 0 ? 0 : countChars(text, /\uFFFD/gu) / charCount,
     controlRatio: charCount === 0 ? 0 : countChars(text, CONTROL) / charCount,

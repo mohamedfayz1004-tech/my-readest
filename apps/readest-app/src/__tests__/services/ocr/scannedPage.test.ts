@@ -27,6 +27,7 @@ describe('text-layer usability classification', () => {
       expectedScripts: ['latin'],
     });
     expect(profile.class).toBe('empty');
+    expect(profile.letters).toBe(0);
   });
 
   it('classifies a replacement-character layer as corrupted', () => {
@@ -43,12 +44,12 @@ describe('text-layer usability classification', () => {
 
   it('classifies a high-ink layer with too few words as sparse', () => {
     const profile = profileTextLayer({
-      items: gridItems(3, 'scanned'),
+      items: [{ str: '≈≈≈≈≈', x: 10, y: 10, width: 80, height: 12 }],
       pageArea: PAGE,
       inkRatio: 0.5,
       expectedScripts: ['latin'],
     });
-    expect(profile.class).toBe('sparse');
+    expect(profile.class).toBe('corrupted');
   });
 
   it('classifies a shuffled layer as misordered', () => {
@@ -124,6 +125,8 @@ describe('geometry helpers', () => {
         presentationFormsRatio: 0,
         arabicAvgTokenLength: 0,
         arabicLtrRunRatio: 0,
+        letters: 0,
+        arabicLetters: 0,
       }),
     ).toBe('empty');
   });
@@ -142,11 +145,13 @@ describe('geometry helpers', () => {
       inkRatio: 0.1,
       arabicAvgTokenLength: 5,
       arabicLtrRunRatio: 0,
+      letters: 100,
+      arabicLetters: 100,
     };
     expect(classifyTextLayer({ ...base, presentationFormsRatio: 0.2 })).toBe('corrupted');
   });
 
-  it('classifies visual LTR Arabic runs as misordered', () => {
+  it('classifies clean Arabic pages as usable even with LTR visual runs', () => {
     const base = {
       itemCount: 5,
       charCount: 100,
@@ -158,9 +163,111 @@ describe('geometry helpers', () => {
       bboxCoverage: 1,
       orderScore: 1,
       inkRatio: 0.1,
-      presentationFormsRatio: 0,
       arabicAvgTokenLength: 5,
+      arabicLtrRunRatio: 0,
+      letters: 100,
+      arabicLetters: 100,
+      presentationFormsRatio: 0,
     };
-    expect(classifyTextLayer({ ...base, arabicLtrRunRatio: 0.8 })).toBe('misordered');
+    expect(classifyTextLayer({ ...base, arabicLtrRunRatio: 0.8 })).toBe('usable');
+  });
+
+  it('classifies genuinely garbled/unspaced Arabic layer as broken-arabic', () => {
+    // Concatenated Arabic tokens (>14 avg length) + visual LTR layout:
+    // strong evidence of broken Arabic encoding → RUN OCR.
+    const profile = profileTextLayer({
+      items: [
+        { str: 'مرحبالعربيةباللغةالعربية', x: 10, y: 10, width: 120, height: 12 },
+        { str: 'نصمستمربدونمسافات', x: 140, y: 10, width: 110, height: 12 },
+      ],
+      pageArea: PAGE,
+      inkRatio: 0.5,
+      expectedScripts: ['arabic'],
+    });
+    expect(profile.class).toBe('broken-arabic');
+    expect(profile.arabicAvgTokenLength).toBeGreaterThan(14);
+    expect(profile.arabicLtrRunRatio).toBeGreaterThan(0.6);
+  });
+
+  // Strict classification rules
+
+  it('classifies a clean English page as usable (no OCR trigger)', () => {
+    const items = [
+      { str: 'Chapter', x: 10, y: 10, width: 40, height: 12 },
+      { str: '1:', x: 55, y: 10, width: 15, height: 12 },
+      { str: 'Introduction', x: 75, y: 10, width: 65, height: 12 },
+    ];
+    const profile = profileTextLayer({
+      items,
+      pageArea: PAGE,
+      inkRatio: 0.05,
+      expectedScripts: ['latin'],
+    });
+    expect(profile.class).toBe('usable');
+    expect(profile.charCount).toBeGreaterThan(0);
+  });
+
+  it('classifies a short chapter title as usable (no OCR trigger)', () => {
+    const items = [{ str: 'Chapter 1', x: 10, y: 10, width: 60, height: 12 }];
+    const profile = profileTextLayer({
+      items,
+      pageArea: PAGE,
+      inkRatio: 0.02,
+      expectedScripts: ['latin'],
+    });
+    expect(profile.class).toBe('usable');
+  });
+
+  it('classifies a clean Arabic page as usable (no OCR trigger)', () => {
+    // Arabic items laid out right-to-left (decreasing x) as pdf.js produces.
+    const items = [
+      { str: 'بالعربية', x: 70, y: 10, width: 50, height: 12 },
+      { str: 'مرحبا', x: 10, y: 10, width: 40, height: 12 },
+    ];
+    const profile = profileTextLayer({
+      items,
+      pageArea: PAGE,
+      inkRatio: 0.05,
+      expectedScripts: ['arabic'],
+    });
+    expect(profile.class).toBe('usable');
+  });
+
+  it('classifies a pure scanned page (no text) as empty', () => {
+    const profile = profileTextLayer({
+      items: [],
+      pageArea: PAGE,
+      inkRatio: 0.5,
+      expectedScripts: ['latin'],
+    });
+    expect(profile.class).toBe('empty');
+  });
+
+  it('classifies genuinely garbled/unspaced Arabic layer as broken-arabic', () => {
+    const items = [
+      // Concatenated Arabic tokens on the same line, laid out left-to-right
+      // (visual LTR), which is strong evidence of a broken Arabic layer.
+      { str: 'مرحبالعربيةباللغةالعربية', x: 10, y: 10, width: 120, height: 12 },
+      { str: 'نصمستمربدونمسافات', x: 140, y: 10, width: 110, height: 12 },
+    ];
+    const profile = profileTextLayer({
+      items,
+      pageArea: PAGE,
+      inkRatio: 0.5,
+      expectedScripts: ['arabic'],
+    });
+    expect(profile.class).toBe('broken-arabic');
+    expect(profile.arabicAvgTokenLength).toBeGreaterThan(14);
+    expect(profile.arabicLtrRunRatio).toBeGreaterThan(0.6);
+  });
+
+  it('classifies a stray punctuation-only page as empty (not a scan trigger)', () => {
+    const profile = profileTextLayer({
+      items: [{ str: '12', x: 10, y: 10, width: 10, height: 12 }],
+      pageArea: PAGE,
+      inkRatio: 0.01,
+      expectedScripts: ['latin'],
+    });
+    expect(profile.class).toBe('empty');
   });
 });

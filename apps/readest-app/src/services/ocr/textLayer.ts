@@ -8,6 +8,7 @@
 // space text node is required by `joinPDFLines`.
 
 import type { OCRBBox, OCRPageOutcome, OCRWord, TextLayerItem } from './types';
+import type { PageArea } from './scannedPage';
 import { pdfBoxToDisplay, type ViewportLike } from './ocrGeometry';
 
 const MIN_SCALE_X = 0.25;
@@ -40,6 +41,28 @@ export const collectTextItems = (doc: Document): TextLayerItem[] => {
     });
   });
   return items;
+};
+
+/** Text items from pdf.js's `page.getTextContent()`, avoiding DOM race
+ * conditions where `.textLayer` spans haven't rendered yet. Transform items
+ * ([xScale, 0, 0, yScale, x, y]) into viewport CSS-px TextLayerItems. */
+export const collectTextItemsFromPage = async (
+  page: { getTextContent: () => Promise<{ items: Array<{ str: string; transform: number[] }> }> },
+  pageArea: PageArea,
+): Promise<TextLayerItem[]> => {
+  const { items } = await page.getTextContent();
+  return items.map((item) => {
+    const [xScale, , yScale, , tx, ty] = item.transform ?? [1, 0, 0, 1, 0, 0];
+    const width = pageArea.width;
+    const height = pageArea.height;
+    return {
+      str: item.str ?? '',
+      x: (tx ?? 0) * width,
+      y: (ty ?? 0) * height,
+      width: Math.abs(xScale ?? 1) * width,
+      height: Math.abs(yScale ?? 1) * height,
+    };
+  });
 };
 
 const measureTextWidth = (text: string, fontSize: number): number => {
