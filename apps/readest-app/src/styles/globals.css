@@ -1865,3 +1865,6 @@
 [data-native-turn-frozen] foliate-view {
   visibility: hidden;
 }
+
+/* Personal build: hide premium/upgrade upsell UI. */
+[data-premium], [data-upgrade], [data-subscription] { display: none !important; }

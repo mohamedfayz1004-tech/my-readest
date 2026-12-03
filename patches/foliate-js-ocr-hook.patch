@@ -1,8 +1,8 @@
 diff --git a/pdf.js b/pdf.js
-index 66af880..a442a44 100644
+index 66af880..9bb9910 100644
 --- a/pdf.js
 +++ b/pdf.js
-@@ -999,6 +999,11 @@ const render = async (page, doc, zoom, pageColors) => {
+@@ -999,6 +999,12 @@ const render = async (page, doc, zoom, pageColors) => {
      if (fontScale !== 1) container.style.setProperty('--text-scale-factor',
          `calc(var(--total-scale-factor) * var(--min-font-size) / ${fontScale})`)
      placeLineBreaks(container)
@@ -11,10 +11,11 @@ index 66af880..a442a44 100644
 +    doc.__ocrDisplayViewport = displayViewport
 +    if (typeof doc.__ocrRerender === 'function') doc.__ocrRerender(displayViewport)
 +    if (typeof doc.__ocrAutoInject === 'function') doc.__ocrAutoInject(doc, displayViewport)
++    if (typeof book.ocrAutoInject === 'function') book.ocrAutoInject(doc, displayViewport)
  
      // hide "offscreen" canvases appended to document when rendering text layer
      // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/pdf_viewer.css#L51-L58
-@@ -1228,6 +1233,16 @@ export const makePDF = async file => {
+@@ -1228,6 +1234,16 @@ export const makePDF = async file => {
  
          return page
      }
