@@ -93,7 +93,7 @@ jobs:
           export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=personal
           echo "TAURI_SIGNING_PRIVATE_KEY=$TAURI_SIGNING_PRIVATE_KEY" >> "$GITHUB_ENV"
           echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=personal" >> "$GITHUB_ENV"
-          pnpm tauri android build --release --target aarch64
+          pnpm tauri android build --apk --target aarch64
           UNSIGNED=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
           test -f "$UNSIGNED"
           BUILD_TOOLS=$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)
