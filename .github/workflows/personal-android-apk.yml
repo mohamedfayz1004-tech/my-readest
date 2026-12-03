@@ -93,10 +93,19 @@ jobs:
           export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=personal
           echo "TAURI_SIGNING_PRIVATE_KEY=$TAURI_SIGNING_PRIVATE_KEY" >> "$GITHUB_ENV"
           echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=personal" >> "$GITHUB_ENV"
-          pnpm tauri android build --apk --target aarch64
-          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*-release.apk' | head -n 1)
-          test -n "$APK"
-          echo "APK=$PWD/$APK" >> "$GITHUB_ENV"
+          pnpm tauri android build --release --target aarch64
+          UNSIGNED=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
+          test -f "$UNSIGNED"
+          BUILD_TOOLS=$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)
+          ZIPALIGN="$ANDROID_HOME/build-tools/$BUILD_TOOLS/zipalign"
+          APKSIGNER="$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner"
+          "$ZIPALIGN" -f -p 4 "$UNSIGNED" aligned.apk
+          "$APKSIGNER" sign --ks /tmp/personal.keystore \
+            --ks-pass pass:personal --key-pass pass:personal \
+            --out readest-personal-arm64-release.apk aligned.apk
+          "$APKSIGNER" verify readest-personal-arm64-release.apk
+          du -m readest-personal-arm64-release.apk
+          echo "APK=$PWD/readest-personal-arm64-release.apk" >> "$GITHUB_ENV"
 
       - name: upload APK artifact
         uses: actions/upload-artifact@v4
