@@ -565,7 +565,7 @@ export const DEFAULT_TTS_CONFIG: TTSConfig = {
   ttsSentenceGap: DEFAULT_SENTENCE_GAP_SEC,
   ttsParagraphGap: DEFAULT_PARAGRAPH_GAP_SEC,
   ttsVoice: '',
-  ttsLocalOnly: false,
+  ttsLocalOnly: true,
   ttsUseNarration: true,
   ttsLocation: '',
   ttsHighlightOptions: { style: 'highlight', color: '#808080' },

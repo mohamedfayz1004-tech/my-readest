@@ -86,6 +86,7 @@ const VoiceList: React.FC<VoiceListProps> = ({
   const effectiveGender = gender === 'all' || hasSelectedGender ? gender : 'all';
   const needle = query.trim().toLowerCase();
   const matches = (voice: TTSVoice) =>
+    /^(ar|en)(-|$)/.test(voice.lang) &&
     (effectiveGender === 'all' || voice.gender === effectiveGender) &&
     (!needle ||
       `${nameOf(voice)} ${getVoiceLanguageName(voice.lang)}`.toLowerCase().includes(needle));
@@ -121,10 +122,7 @@ const VoiceList: React.FC<VoiceListProps> = ({
     const canPreview = canPreviewEngine(group.engine) && (!voice.disabled || locked);
     const isFavorite = favorites.includes(favoriteKeyOf(group, voice));
     return (
-      <div
-        key={`${section}:${group.id}:${voice.id}`}
-        className='flex min-h-14 items-center gap-3 pe-4'
-      >
+      <div key={`$section:$group.id:$voice.id`} className='flex min-h-14 items-center gap-3 pe-4'>
         {canPreview && (
           <button
             type='button'

@@ -52,6 +52,8 @@ export const workerPath = (): string => assetUrl(`${OCR_ASSET_BASE}${OCR_ASSETS.
 
 export const coreWasmPath = (): string => assetUrl(`${OCR_ASSET_BASE}${OCR_ASSETS.core.wasmFile}`);
 
+export const langPath = (lang: OCRLanguage): string => modelFile(lang);
+
 /** Total shipped bytes for the core variant plus both models (gz + wasm). */
 export const totalAssetBytes = (): number =>
   OCR_ASSETS.core.bytes +

@@ -44,6 +44,8 @@ import { useAutoFocus } from '@/hooks/useAutoFocus';
 import { useTranslation } from '@/hooks/useTranslation';
 import { recognizePDFPage } from '@/services/ocr/OCRService';
 import { TesseractJsProvider } from '@/services/ocr/TesseractJsProvider';
+import { OCRCache } from '@/services/ocr/indexedDBCache';
+import { OCRQueue } from '@/services/ocr/OCRQueue';
 import { collectTextItems, injectOCRSpans } from '@/services/ocr/textLayer';
 import { useEinkMode } from '@/hooks/useEinkMode';
 import { bookOrbitProgressProvider } from '../hooks/bookOrbitProgressProvider';
@@ -304,6 +306,10 @@ const FoliateViewer: React.FC<{
     const book = bookData?.book as {
       ocrPage?: (sectionIndex: number, doc: Document) => Promise<boolean>;
       ocrCancel?: () => void;
+      ocrPause?: () => void;
+      ocrResume?: () => void;
+      ocrStartBook?: () => Promise<void>;
+      ocrAutoInject?: (doc: Document) => Promise<void>;
       getPDFPage?: (index: number) => Promise<unknown>;
       primaryLanguage?: string;
     } | null;
@@ -315,6 +321,8 @@ const FoliateViewer: React.FC<{
     }
 
     const provider = new TesseractJsProvider();
+    const cache = new OCRCache();
+    const queue = new OCRQueue();
     let current = new AbortController();
     const expectedScripts: ('arabic' | 'latin')[] = String(
       (book as { primaryLanguage?: string }).primaryLanguage ?? '',
@@ -324,57 +332,153 @@ const FoliateViewer: React.FC<{
       ? ['arabic']
       : ['latin'];
 
+    const render = async (sectionIndex: number, doc: Document, signal: AbortSignal) => {
+      const page = await book.getPDFPage!(sectionIndex);
+      if (!page || signal.aborted) return null;
+      const { outcome, pdfBoxes } = await recognizePDFPage({
+        doc: book as never,
+        pageNumber: sectionIndex + 1,
+        textItems: collectTextItems(doc),
+        expectedScripts,
+        provider,
+        signal,
+        onProgress: (progress) => {
+          if (!signal.aborted)
+            setOcrStatus({
+              text: `OCR p.${sectionIndex + 1} ${Math.round(progress.progress * 100)}%`,
+              error: false,
+            });
+        },
+      });
+      if (signal.aborted) return null;
+      const displayViewport =
+        (doc as { __ocrDisplayViewport?: never }).__ocrDisplayViewport ??
+        (page as { getViewport: (p: { scale: number; rotation: number }) => never }).getViewport({
+          scale: 1,
+          rotation: 0,
+        });
+      const ok = injectOCRSpans(doc, outcome, pdfBoxes, displayViewport);
+      if (ok) {
+        (doc as { __ocrRerender?: (vp: never) => void }).__ocrRerender = (vp) => {
+          injectOCRSpans(doc, outcome, pdfBoxes, vp);
+        };
+        await cache.set(bookKey, sectionIndex + 1, { result: outcome.result!, pdfBoxes });
+      }
+      return { outcome, pdfBoxes, ok };
+    };
+
+    const preload = (sectionIndex: number) => {
+      for (let page = sectionIndex + 2; page <= sectionIndex + 4; page++) {
+        queue.add({
+          id: `preload-${page}`,
+          priority: 1,
+          run: async () => {
+            if (await cache.get(bookKey, page)) return;
+            try {
+              await recognizePDFPage({
+                doc: book as never,
+                pageNumber: page,
+                textItems: [],
+                expectedScripts,
+                provider,
+                signal: new AbortController().signal,
+              });
+            } catch {}
+          },
+        });
+      }
+    };
+
     book.ocrCancel = () => current.abort();
-    book.ocrPage = async (sectionIndex: number, doc: Document) => {
+    book.ocrPause = () => queue.pause();
+    book.ocrResume = () => queue.resume();
+    book.ocrAutoInject = async (doc: Document) => {
+      const sectionIndex = (doc as { __ocrSectionIndex?: number }).__ocrSectionIndex;
+      if (sectionIndex === undefined) return;
+      const entry = await cache.get(bookKey, sectionIndex + 1);
+      if (!entry) return;
+      const page = await book.getPDFPage!(sectionIndex);
+      const vp =
+        (doc as { __ocrDisplayViewport?: never }).__ocrDisplayViewport ??
+        (page as { getViewport: (p: { scale: number; rotation: number }) => never }).getViewport({
+          scale: 1,
+          rotation: 0,
+        });
+      injectOCRSpans(
+        doc,
+        { source: 'ocr', profile: { class: 'empty' } as never, result: entry.result },
+        entry.pdfBoxes,
+        vp,
+      );
+    };
+    book.ocrPage = async (sectionIndex, doc) => {
       current.abort();
       current = new AbortController();
       const signal = current.signal;
-      setOcrStatus({ text: 'OCR: loading...', error: false });
-      try {
-        if (!book.getPDFPage) {
-          setOcrStatus({ text: 'OCR error: page API missing', error: true });
-          return false;
-        }
-        const page = await book.getPDFPage(sectionIndex);
-        if (!page || signal.aborted) return false;
-        const { outcome, pdfBoxes } = await recognizePDFPage({
-          doc: book as never,
-          pageNumber: sectionIndex + 1,
-          textItems: collectTextItems(doc),
-          expectedScripts,
-          provider,
-          signal,
-          onProgress: (progress) => {
-            if (!signal.aborted)
-              setOcrStatus({
-                text: `OCR: ${Math.round(progress.progress * 100)}%`,
-                error: false,
-              });
-          },
-        });
-        if (signal.aborted) return false;
-        const displayViewport =
+      (doc as { __ocrSectionIndex?: number }).__ocrSectionIndex = sectionIndex;
+      setOcrStatus({ text: `OCR p.${sectionIndex + 1} loading...`, error: false });
+      const cached = await cache.get(bookKey, sectionIndex + 1);
+      if (cached) {
+        const page = await book.getPDFPage!(sectionIndex);
+        const vp =
           (doc as { __ocrDisplayViewport?: never }).__ocrDisplayViewport ??
           (page as { getViewport: (p: { scale: number; rotation: number }) => never }).getViewport({
             scale: 1,
             rotation: 0,
           });
-        const ok = injectOCRSpans(doc, outcome, pdfBoxes, displayViewport);
-        if (ok) {
-          (doc as { __ocrRerender?: (vp: never) => void }).__ocrRerender = (vp) => {
-            injectOCRSpans(doc, outcome, pdfBoxes, vp);
-          };
-        }
-        setOcrStatus({
-          text: ok ? `OCR: ${outcome.result?.words.length ?? 0} words` : 'OCR: no text layer',
-          error: false,
+        return injectOCRSpans(
+          doc,
+          { source: 'ocr', profile: { class: 'empty' } as never, result: cached.result },
+          cached.pdfBoxes,
+          vp,
+        );
+      }
+      return new Promise<boolean>((resolve) => {
+        queue.add({
+          id: `page-${sectionIndex}`,
+          priority: 0,
+          run: async () => {
+            try {
+              const result = await render(sectionIndex, doc, signal);
+              if (result?.ok) preload(sectionIndex);
+              setOcrStatus({
+                text: result?.ok
+                  ? `OCR p.${sectionIndex + 1} ${result.outcome.result?.words.length ?? 0} words`
+                  : 'OCR: no text layer',
+                error: false,
+              });
+              resolve(!!result?.ok);
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              setOcrStatus({ text: `OCR error: ${message.slice(0, 80)}`, error: true });
+              resolve(false);
+            }
+          },
         });
-        return ok;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        console.warn('[OCR] page skipped:', error);
-        setOcrStatus({ text: `OCR error: ${message.slice(0, 80)}`, error: true });
-        return false;
+      });
+    };
+    const total = bookData?.bookDoc?.sections?.length ?? 0;
+    book.ocrStartBook = async () => {
+      for (let page = 1; page <= total; page++) {
+        queue.add({
+          id: `book-${page}`,
+          priority: 2,
+          run: async () => {
+            setOcrStatus({ text: `OCR ${page}/${total}`, error: false });
+            await new Promise((r) => setTimeout(r, 200));
+            if (await cache.get(bookKey, page)) return;
+            try {
+              await recognizePDFPage({
+                doc: book as never,
+                pageNumber: page,
+                textItems: [],
+                expectedScripts,
+                provider,
+                signal: new AbortController().signal,
+              });
+            } catch {}
+          },
+        });
       }
     };
 
@@ -383,6 +487,10 @@ const FoliateViewer: React.FC<{
       provider.terminate();
       book.ocrPage = undefined;
       book.ocrCancel = undefined;
+      book.ocrPause = undefined;
+      book.ocrResume = undefined;
+      book.ocrStartBook = undefined;
+      book.ocrAutoInject = undefined;
     };
   }, [bookData?.book, bookData?.bookDoc, bookKey, viewSettings]);
 
@@ -1891,6 +1999,26 @@ const FoliateViewer: React.FC<{
           )}
         >
           {ocrStatus.text}
+          {ocrStatus.error ? null : (
+            <span className='ms-2 inline-flex gap-1'>
+              <button
+                type='button'
+                className='pointer-events-auto rounded bg-white/20 px-1'
+                onClick={() =>
+                  void (bookData?.book as { ocrStartBook?: () => Promise<void> })?.ocrStartBook?.()
+                }
+              >
+                Scan
+              </button>
+              <button
+                type='button'
+                className='pointer-events-auto rounded bg-white/20 px-1'
+                onClick={() => (bookData?.book as { ocrPause?: () => void })?.ocrPause?.()}
+              >
+                Pause
+              </button>
+            </span>
+          )}
         </div>
       )}
     </>

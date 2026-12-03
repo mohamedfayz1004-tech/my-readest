@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useEnv } from '@/context/EnvContext';
 import { useAuth } from '@/context/AuthContext';
 import { useAppRouter } from '@/hooks/useAppRouter';
-import { isCustomTTSAllowed } from '@/utils/access';
+
 import { navigateToLogin, navigateToProfile } from '@/utils/nav';
 import { useReaderStore } from '@/store/readerStore';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -43,8 +43,8 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
   const _ = useTranslation();
   const { envConfig, appService } = useEnv();
   const router = useAppRouter();
-  const { token, user } = useAuth();
-  const hasPremium = isCustomTTSAllowed(token);
+  const { user } = useAuth();
+  const hasPremium = true; // personal build: hide premium/upgrade UI
   const [showCustomServices, setShowCustomServices] = useState(false);
   const [returnTo, setReturnTo] = useState(() => returnToVoices);
   const [showVoices, setShowVoices] = useState(returnTo !== null);
@@ -75,7 +75,7 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
   const [ttsSkipInlineAnnotations, setTtsSkipInlineAnnotations] = useState(
     viewSettings.ttsSkipInlineAnnotations ?? false,
   );
-  const [ttsLocalOnly, setTtsLocalOnly] = useState(viewSettings.ttsLocalOnly ?? false);
+  const [ttsLocalOnly, setTtsLocalOnly] = useState(viewSettings.ttsLocalOnly ?? true);
   const [ttsHighlightStyle, setTtsHighlightStyle] = useState(
     viewSettings.ttsHighlightOptions.style,
   );
@@ -150,7 +150,7 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
   }, [ttsSkipInlineAnnotations]);
 
   useEffect(() => {
-    if (ttsLocalOnly === (viewSettings.ttsLocalOnly ?? false)) return;
+    if (ttsLocalOnly === (viewSettings.ttsLocalOnly ?? true)) return;
     saveViewSettings(envConfig, bookKey, 'ttsLocalOnly', ttsLocalOnly, false, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ttsLocalOnly]);
