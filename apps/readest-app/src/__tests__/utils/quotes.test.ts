@@ -7,6 +7,7 @@ import {
   quoteColorHex,
   quoteReaderQuery,
 } from '@/utils/quotes';
+import { titleOrFilename } from '@/utils/book';
 
 const book = (hash: string, title: string, author = 'Author'): Book =>
   ({ hash, title, author, format: 'EPUB' }) as Book;
@@ -96,5 +97,43 @@ describe('quotes library data', () => {
     expect(quoteColorHex('yellow')).toBe('#facc15');
     expect(quoteColorHex('#123456')).toBe('#123456');
     expect(quoteColorHex(undefined)).toBeUndefined();
+  });
+
+  describe('titleOrFilename', () => {
+    it('returns the real title when present', () => {
+      expect(titleOrFilename(book('a', 'الكتاب', 'Author'))).toBe('الكتاب');
+      expect(titleOrFilename(book('b', 'English Book', 'Author'))).toBe('English Book');
+    });
+
+    it('falls back to filename stem when title is blank', () => {
+      const pdf = book('c', '', 'Author') as Book;
+      pdf.originalFilename = 'Full English Book.pdf';
+      expect(titleOrFilename(pdf)).toBe('Full English Book');
+
+      const noExt = book('d', '   ', 'Author') as Book;
+      noExt.originalFilename = 'Arabic Book.v2.pdf';
+      expect(titleOrFilename(noExt)).toBe('Arabic Book.v2');
+
+      const nothing = book('e', null as unknown as string, 'Author') as Book;
+      expect(titleOrFilename(nothing)).toBe('');
+    });
+  });
+
+  describe('groupQuotesByBook cover resolution', () => {
+    it('carries resolved coverImageUrl and coverHash into QuoteBook', () => {
+      const bookWithCover = {
+        ...book('a', 'Book with Cover', 'Author'),
+        metadata: { coverImageUrl: 'asset://books/a/cover.png' },
+        coverHash: 'abc123',
+      } as Book;
+      const resolved = groupQuotesByBook([
+        {
+          book: bookWithCover,
+          annotations: [note({ id: 'a1', text: 'Hello', createdAt: 10 })],
+        },
+      ]);
+      expect(resolved[0]!.coverImageUrl).toBe('asset://books/a/cover.png');
+      expect(resolved[0]!.coverHash).toBe('abc123');
+    });
   });
 });

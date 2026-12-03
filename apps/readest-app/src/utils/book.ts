@@ -214,6 +214,17 @@ export const formatTitle = (title: string | LanguageMap) => {
   return typeof title === 'string' ? title : formatLanguageMap(title);
 };
 
+/**
+ * Human-readable title for display. Falls back to the original filename stem
+ * (without extension) when title is empty/whitespace, e.g. scanned PDFs with
+ * blank /Title metadata. Never returns a raw hash.
+ */
+export const titleOrFilename = (book: Book): string => {
+  if (book.title?.trim()) return book.title;
+  const stem = book.originalFilename?.replace(/\.[^/.]+$/, '');
+  return stem?.trim() ?? '';
+};
+
 export const formatDescription = (description?: string | LanguageMap) => {
   if (!description) return '';
   const text = typeof description === 'string' ? description : formatLanguageMap(description);

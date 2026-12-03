@@ -22,12 +22,15 @@ import {
   type Quote,
   type QuoteBook,
 } from '@/utils/quotes';
+import { titleOrFilename } from '@/utils/book';
 
 const QuotesPage = () => {
   const _ = useTranslation();
   const router = useAppRouter();
   const { appService } = useEnv();
   const library = useLibraryStore((state) => state.library);
+  const libraryLoaded = useLibraryStore((state) => state.libraryLoaded);
+  const setLibrary = useLibraryStore((state) => state.setLibrary);
   const [books, setBooks] = useState<QuoteBook[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
@@ -40,8 +43,15 @@ const QuotesPage = () => {
     setLoading(true);
     const load = async () => {
       const settings = await appService.loadSettings();
+      // Hydrate library metadata from disk if the store is empty (e.g. /quotes
+      // mounts before /library on Android), resolving each book's cover URL.
+      const liveLibrary =
+        libraryLoaded && library.length > 0 ? library : await appService.loadLibraryBooks();
+      if (!cancelled) {
+        setLibrary(liveLibrary);
+      }
       const inputs: { book: Book; annotations: BookNote[] }[] = [];
-      for (const book of library) {
+      for (const book of liveLibrary) {
         if (book.deletedAt) continue;
         try {
           const config = await appService.loadBookConfig(book, settings);
@@ -59,7 +69,7 @@ const QuotesPage = () => {
     return () => {
       cancelled = true;
     };
-  }, [appService, library]);
+  }, [appService, library, libraryLoaded, setLibrary]);
 
   const shown = useMemo(() => filterQuoteBooks(books, query), [books, query]);
   const total = useMemo(() => books.reduce((sum, book) => sum + book.quotes.length, 0), [books]);
@@ -120,6 +130,7 @@ const QuotesPage = () => {
         )}
 
         {shown.map((book) => {
+          const realBook = library.find((b) => b.hash === book.hash);
           const isExpanded = expanded === book.hash;
           return (
             <section
@@ -134,19 +145,15 @@ const QuotesPage = () => {
               >
                 <BookCover
                   book={
-                    {
-                      hash: book.hash,
-                      title: book.title,
-                      author: book.author,
-                      coverImageUrl: book.coverImageUrl,
-                      coverHash: book.coverHash,
-                    } as Book
+                    realBook ?? ({ ...book, format: 'EPUB', createdAt: 0, updatedAt: 0 } as Book)
                   }
-                  className='h-20 w-14 shrink-0 overflow-hidden rounded-md'
+                  className='h-20 w-14 shrink-0 overflow-hidden rounded-md border border-base-200/60 shadow-sm'
                 />
                 <span className='flex min-w-0 flex-1 flex-col gap-0.5'>
                   <span dir='auto' className='text-base-content line-clamp-2 font-semibold'>
-                    {book.title}
+                    {titleOrFilename(
+                      realBook ?? ({ ...book, format: 'EPUB', createdAt: 0, updatedAt: 0 } as Book),
+                    )}
                   </span>
                   <span className='text-base-content/60 truncate text-xs'>
                     {book.author || _('Unknown author')}
