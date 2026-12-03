@@ -15,7 +15,7 @@ index 66af880..9bb9910 100644
  
      // hide "offscreen" canvases appended to document when rendering text layer
      // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/pdf_viewer.css#L51-L58
-@@ -1228,6 +1234,17 @@ export const makePDF = async file => {
+@@ -1228,6 +1234,18 @@ export const makePDF = async file => {
  
          return page
      }
@@ -54,3 +54,10 @@ index c656abb..648a352 100644
      joinPDFLines(doc, textLayer)
      const collectNodes = () => {
          const w = doc.createTreeWalker(textLayer, NodeFilter.SHOW_TEXT)
+         const res = []
+         for (let n = w.nextNode(); n; n = w.nextNode()) res.push(n)
+         return res
+     }
+ 
+     let nodes = collectNodes()
+     if (!nodes.length) return
