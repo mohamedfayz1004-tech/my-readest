@@ -357,13 +357,12 @@ const FoliateViewer: React.FC<{
     let ocrLangOverride: 'arabic' | 'latin' | null = null;
     const title = String(meta?.title ?? '');
     const arabicTitle = /[\u0600-\u06FF]/.test(title);
-    const expectedScripts: ('arabic' | 'latin')[] = String(
-      (book as { primaryLanguage?: string }).primaryLanguage ?? '',
-    )
-      .toLowerCase()
-      .startsWith('ar') || arabicTitle
-      ? ['arabic']
-      : ['latin'];
+    const expectedScripts: ('arabic' | 'latin')[] =
+      String((book as { primaryLanguage?: string }).primaryLanguage ?? '')
+        .toLowerCase()
+        .startsWith('ar') || arabicTitle
+        ? ['arabic']
+        : ['latin'];
     const scriptsFor = (): ('arabic' | 'latin')[] =>
       ocrLangOverride ? [ocrLangOverride] : expectedScripts;
 
@@ -1028,8 +1027,8 @@ const FoliateViewer: React.FC<{
         const layer = detail.doc.querySelector('.textLayer');
         const textLen = layer?.textContent?.trim().length ?? 0;
         if (textLen === 0) {
-          setOcrStatus((current) =>
-            current ?? { text: 'Scanned page — tap Scan', error: false, progress: 0 },
+          setOcrStatus(
+            (current) => current ?? { text: 'Scanned page — tap Scan', error: false, progress: 0 },
           );
         }
       }
