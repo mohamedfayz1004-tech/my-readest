@@ -5,16 +5,9 @@
 // at most one model is resident. Results are returned in logical reading order
 // with per-word boxes in canvas backing pixels.
 
-import {
-  createWorker,
-  type ImageLike,
-  type Worker as TesseractWorker,
-} from 'tesseract.js';
+import { createWorker, type ImageLike, type Worker as TesseractWorker } from 'tesseract.js';
 import { isInitRequest, isRecognizeRequest } from '@/services/ocr/ocr-worker-protocol';
-import type {
-  OCRWorkerRequest,
-  OCRWorkerResponse,
-} from '@/services/ocr/ocr-worker-protocol';
+import type { OCRWorkerRequest, OCRWorkerResponse } from '@/services/ocr/ocr-worker-protocol';
 import { scriptOfText } from '@/services/ocr/language';
 import { OCR_ASSETS } from '@/services/ocr/ocrAssets';
 import type {
@@ -75,7 +68,8 @@ const toBox = (bbox: TessBox): OCRBBox => ({
   y1: bbox.y1,
 });
 
-const dirForScript = (text: string): OCRDirection => (scriptOfText(text) === 'arabic' ? 'rtl' : 'ltr');
+const dirForScript = (text: string): OCRDirection =>
+  scriptOfText(text) === 'arabic' ? 'rtl' : 'ltr';
 
 const mapResult = (data: { text?: string; blocks?: TessBlock[] | null }): OCRPageResult => {
   const words: OCRWord[] = [];
@@ -87,10 +81,19 @@ const mapResult = (data: { text?: string; blocks?: TessBlock[] | null }): OCRPag
   blocks.forEach((block, paragraphIndex) => {
     const paragraphWords: OCRWord[] = [];
     const paragraphLines: OCRLine[] = [];
+    const lineMidpoint = (line: { bbox?: { y0: number; y1: number } }): number =>
+      line.bbox ? (line.bbox.y0 + line.bbox.y1) / 2 : 0;
     (block.paragraphs ?? []).forEach((paragraph) => {
-      (paragraph.lines ?? []).forEach((line) => {
+      const sourceLines = [...(paragraph.lines ?? [])].sort(
+        (a, b) => lineMidpoint(a) - lineMidpoint(b),
+      );
+      sourceLines.forEach((line) => {
         const lineWords: OCRWord[] = [];
-        (line.words ?? []).forEach((word) => {
+        const lineDir = dirForScript(line.text ?? '');
+        const sourceWords = [...(line.words ?? [])].sort((a, b) =>
+          lineDir === 'rtl' ? b.bbox.x0 - a.bbox.x0 : a.bbox.x0 - b.bbox.x0,
+        );
+        sourceWords.forEach((word) => {
           const mapped: OCRWord = {
             index: wordIndex++,
             text: word.text,
@@ -151,7 +154,12 @@ const handleInit = async (message: Extract<OCRWorkerRequest, { type: 'init' }>) 
     workerPath: message.workerPath,
     cacheMethod: 'none',
     logger: (m) => {
-      scope.postMessage({ type: 'progress', id: message.id, status: m.status, progress: m.progress });
+      scope.postMessage({
+        type: 'progress',
+        id: message.id,
+        status: m.status,
+        progress: m.progress,
+      });
     },
     errorHandler: (error) => {
       scope.postMessage({

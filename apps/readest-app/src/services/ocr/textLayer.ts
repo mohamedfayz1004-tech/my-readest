@@ -178,6 +178,7 @@ export const injectOCRSpans = (
   layer.replaceChildren(fragment);
   (layer as HTMLElement).lang = lang;
   (layer as HTMLElement).dir = lang === 'ar' ? 'rtl' : 'ltr';
+  (layer as HTMLElement).dataset['ocrLayer'] = 'true';
   return true;
 };
 

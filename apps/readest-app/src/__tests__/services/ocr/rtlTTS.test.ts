@@ -65,6 +65,27 @@ describe('Arabic RTL TTS order', () => {
     expect(stripTags(tts.start()!)).toBe('الأول الثاني الثالث');
   });
 
+  it('keeps a taller middle word in the middle and preserves explicit spaces', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    doc.body.innerHTML = '<div class="textLayer"></div>';
+    const words = [
+      arabicWord(0, 'الثالث', 0),
+      arabicWord(1, 'الثاني', 0),
+      arabicWord(2, 'الأول', 0),
+    ];
+    const boxes: OCRBBox[] = [
+      { x0: 100, y0: 5, x1: 150, y1: 20 },
+      { x0: 200, y0: 0, x1: 250, y1: 25 },
+      { x0: 300, y0: 5, x1: 350, y1: 20 },
+    ];
+    expect(injectOCRSpans(doc, outcome(words), boxes, viewport)).toBe(true);
+    const layer = doc.querySelector('.textLayer') as HTMLElement;
+    expect(layer.dataset['ocrLayer']).toBe('true');
+    expect(layer.textContent).toBe('الأول الثاني الثالث');
+    const tts = new TTS(doc, textWalker, pdfNodeFilter, vi.fn(), 'word');
+    expect(stripTags(tts.start()!)).toBe('الأول الثاني الثالث');
+  });
+
   it('keeps an embedded Latin run left-to-right inside an Arabic line', () => {
     const doc = document.implementation.createHTMLDocument('t');
     doc.body.innerHTML = '<div class="textLayer"></div>';
