@@ -80,6 +80,9 @@ const mapResult = (
 };
 
 export const recognizePage = async (params: RecognizePageParams): Promise<OCRPageOutcome> => {
+  if (!params.doc) {
+    throw new Error('OCR: pdf document is undefined — recognizePage called without a PDFDocumentProxy');
+  }
   const scale = params.scale ?? DEFAULT_SCALE;
   const dpr = params.dpr ?? DEFAULT_DPR;
   const rotation = params.rotation ?? 0;
@@ -165,6 +168,9 @@ interface CachedPDFPage {
  * zoom/resize without re-running recognition. The source PDF is never mutated.
  */
 export const recognizePDFPage = async (params: RecognizePageParams): Promise<OCRPDFPageOutcome> => {
+  if (!params.doc) {
+    throw new Error('OCR: pdf document is undefined — recognizePDFPage called without a PDFDocumentProxy');
+  }
   const baseScale = params.scale ?? DEFAULT_SCALE;
   const dpr = params.dpr ?? DEFAULT_DPR;
   const rotation = params.rotation ?? 0;

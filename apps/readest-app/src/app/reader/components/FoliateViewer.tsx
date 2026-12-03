@@ -397,6 +397,9 @@ const FoliateViewer: React.FC<{
         getViewport: (p: { scale: number; rotation: number }) => { width: number; height: number };
       };
       if (!page || signal.aborted) return null;
+      if (!pdfDoc) {
+        throw new Error('OCR: pdf document is not available on this platform (native Android PDF path does not expose pdf.js)');
+      }
       const viewport = page.getViewport({ scale: 1, rotation: 0 });
       const textItems = await collectTextItemsFromPage(page, {
         width: viewport.width,
@@ -2206,11 +2209,11 @@ const FoliateViewer: React.FC<{
             >
               <div className='flex items-center gap-2'>
                 {ocrStatus.error ? (
-                  <span className='text-error min-w-0 flex-1 truncate'>{ocrStatus.text}</span>
+                  <span className='text-error min-w-0 flex-1 whitespace-normal break-words line-clamp-3'>{ocrStatus.text}</span>
                 ) : (
                   <>
                     <span className='inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-base-content/30 border-t-base-content' />
-                    <span className='min-w-0 flex-1 truncate tabular-nums'>{ocrStatus.text}</span>
+                    <span className='min-w-0 flex-1 whitespace-normal break-words line-clamp-3 tabular-nums'>{ocrStatus.text}</span>
                   </>
                 )}
                 <button

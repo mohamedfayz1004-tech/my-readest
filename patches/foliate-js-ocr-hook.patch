@@ -15,13 +15,15 @@ index 66af880..9bb9910 100644
  
      // hide "offscreen" canvases appended to document when rendering text layer
      // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/pdf_viewer.css#L51-L58
-@@ -1228,6 +1234,16 @@ export const makePDF = async file => {
+@@ -1228,6 +1234,17 @@ export const makePDF = async file => {
  
          return page
      }
 +    // Readest OCR hook: expose the loaded pdf.js page and its viewports so the
 +    // optional OCR service can render/profile without a second document load.
 +    book.getPDFPage = async i => getPage(i)
++    book.getPDFDoc = () => pdf
++    book.pdf = pdf
 +    book.getPDFLayout = async (i, scale = 1, rotation = 0) => {
 +        const page = await getPage(i)
 +        return {

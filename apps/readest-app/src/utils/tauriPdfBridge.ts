@@ -57,6 +57,20 @@ const buildBookDocStub = (metadata: BookMetadata, pageCount: number, cover: Blob
     sections: Array.from({ length: pageCount }, () => ({ size: 0, linear: '' })),
     splitTOCHref: () => [null, null],
     getCover: async () => cover,
+    // Native Android PDF path does not run pdf.js, so OCR cannot resolve a
+    // PDFDocumentProxy or PDFPageProxy. These throw a clear error instead of
+    // dereferencing undefined and producing a cryptic "Cannot read properties
+    // of undefined" in the OCR pill.
+    pdf: undefined,
+    getPDFDoc: () => {
+      throw new Error('OCR: native Android PDF path does not expose a pdf.js document');
+    },
+    getPDFPage: () => {
+      throw new Error('OCR: native Android PDF path does not expose pdf.js pages');
+    },
+    getPDFLayout: () => {
+      throw new Error('OCR: native Android PDF path does not support OCR page layout');
+    },
   }) as unknown as BookDoc;
 
 /**
