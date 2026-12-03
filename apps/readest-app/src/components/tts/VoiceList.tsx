@@ -1,6 +1,14 @@
 import clsx from 'clsx';
 import React, { useState } from 'react';
-import { MdCheck, MdFavorite, MdFavoriteBorder, MdPlayArrow, MdStop } from 'react-icons/md';
+import {
+  MdCheck,
+  MdFavorite,
+  MdFavoriteBorder,
+  MdPlayArrow,
+  MdStar,
+  MdStarBorder,
+  MdStop,
+} from 'react-icons/md';
 import { PiSpinner } from 'react-icons/pi';
 import { BoxedList, SettingLabel } from '@/components/settings/primitives';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -68,6 +76,7 @@ const VoiceList: React.FC<VoiceListProps> = ({
   const _ = useTranslation();
   const [gender, setGender] = useState<GenderFilter>('all');
   const [favorites, setFavorites] = useState(() => TTSUtils.getFavoriteVoices());
+  const [, setLangStar] = useState(0);
   // The Favorites list keeps the voices it opened with: a row coming or going
   // above the heart being tapped would move the rows under the finger. Hearts
   // still show each change at once, and the list catches up on the next open.
@@ -111,6 +120,11 @@ const VoiceList: React.FC<VoiceListProps> = ({
     setFavorites(TTSUtils.getFavoriteVoices());
   };
 
+  const toggleLangFavorite = (group: TTSVoicesGroup, voice: TTSVoice) => {
+    TTSUtils.setFavoriteVoiceForLang(voice.lang, engineOf(group), voice.id);
+    setLangStar((n) => n + 1);
+  };
+
   const renderRow = (group: TTSVoicesGroup, voice: TTSVoice, section: string) => {
     const isSelected =
       !!selected &&
@@ -121,6 +135,11 @@ const VoiceList: React.FC<VoiceListProps> = ({
     const status = preview.statusOf(group, voice);
     const canPreview = canPreviewEngine(group.engine) && (!voice.disabled || locked);
     const isFavorite = favorites.includes(favoriteKeyOf(group, voice));
+    const langFavorite = TTSUtils.getFavoriteVoiceForLang(voice.lang);
+    const isLangFavorite =
+      !!langFavorite &&
+      langFavorite.engine === engineOf(group) &&
+      langFavorite.voiceId === voice.id;
     return (
       <div key={`$section:$group.id:$voice.id`} className='flex min-h-14 items-center gap-3 pe-4'>
         {canPreview && (
@@ -194,6 +213,38 @@ const VoiceList: React.FC<VoiceListProps> = ({
             {isSelected && <MdCheck className='h-5 w-5' aria-hidden='true' />}
           </span>
         </button>
+        {isNarration(voice) ? (
+          // Keeps the check at the same place as in the rows with a heart.
+          <span className='w-10 shrink-0' aria-hidden='true' />
+        ) : (
+          <button
+            type='button'
+            aria-label={
+              isLangFavorite
+                ? _('Remove {{voice}} as {{lang}} favorite', {
+                    voice: nameOf(voice),
+                    lang: getVoiceLanguageName(voice.lang),
+                  })
+                : _('Set {{voice}} as {{lang}} favorite', {
+                    voice: nameOf(voice),
+                    lang: getVoiceLanguageName(voice.lang),
+                  })
+            }
+            title={isLangFavorite ? _('Language favorite') : _('Set as language favorite')}
+            onClick={() => toggleLangFavorite(group, voice)}
+            className={clsx(
+              'flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors duration-150',
+              'focus-visible:ring-base-content/15 focus-visible:outline-hidden focus-visible:ring-2',
+              isLangFavorite ? 'text-warning' : 'text-base-content/50 hover:text-base-content',
+            )}
+          >
+            {isLangFavorite ? (
+              <MdStar className='h-5 w-5' aria-hidden='true' />
+            ) : (
+              <MdStarBorder className='h-5 w-5' aria-hidden='true' />
+            )}
+          </button>
+        )}
         {isNarration(voice) ? (
           // Keeps the check at the same place as in the rows with a heart.
           <span className='w-10 shrink-0' aria-hidden='true' />

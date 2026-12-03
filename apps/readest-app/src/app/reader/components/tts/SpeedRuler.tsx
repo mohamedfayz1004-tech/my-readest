@@ -9,6 +9,16 @@ const SPEED_MARKS = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0];
 
 export const formatRate = (rate: number) => `${parseFloat(rate.toFixed(2))}×`;
 
+export const baseWpmForLang = (lang?: string): number =>
+  String(lang ?? '')
+    .toLowerCase()
+    .startsWith('ar')
+    ? 150
+    : 165;
+
+export const formatWpm = (rate: number, lang?: string): string =>
+  `~${Math.round(baseWpmForLang(lang) * rate)} WPM`;
+
 const formatSpeedMark = (mark: number) => mark.toFixed(1);
 
 type SpeedRulerProps = {

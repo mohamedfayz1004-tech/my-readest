@@ -408,7 +408,7 @@ export const DEFAULT_BOOK_LAYOUT: BookLayout = {
   compactMarginRightPx: 16,
   gapPercent: 5,
   columnGapPx: 0,
-  scrolled: false,
+  scrolled: true,
   scrolledDirection: 'vertical',
   webtoonMode: false,
   lockHorizontalPan: false,

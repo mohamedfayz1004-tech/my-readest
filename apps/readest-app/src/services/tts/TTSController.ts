@@ -2554,6 +2554,25 @@ export class TTSController extends EventTarget {
         !this.#localOnly && this.ttsEdgeClient.initialized ? this.ttsEdgeClient : this.ttsWebClient;
     }
     this.setPrimaryLang(lang);
+    await this.#applyFavoriteVoiceForLang(lang);
+  }
+
+  #voicesForClient(client: TTSClient): TTSVoice[] {
+    if (client === this.ttsNativeClient) return this.ttsNativeVoices;
+    if (client === this.ttsReadestClient) return this.ttsReadestVoices;
+    if (client === this.ttsCustomClient) return this.ttsCustomVoices;
+    if (client === this.ttsEdgeClient) return this.ttsEdgeVoices;
+    return this.ttsWebVoices;
+  }
+
+  async #applyFavoriteVoiceForLang(lang: string): Promise<void> {
+    if (this.narrationActive) return;
+    const voices = this.#voicesForClient(this.ttsClient);
+    const favorite = TTSUtils.getFavoriteVoiceForLang?.(lang);
+    const chosen = TTSUtils.selectVoiceForLang(voices, lang, favorite);
+    if (chosen && chosen.id !== this.ttsClient.getVoiceId()) {
+      await this.setVoice(chosen.id, lang);
+    }
   }
 
   async setPrimaryLang(lang: string) {

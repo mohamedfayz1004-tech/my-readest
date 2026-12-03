@@ -28,7 +28,7 @@ import { getTextZoom } from '@/utils/style';
 import { isForcedMobileLayout } from '../../utils/mobileLayout';
 import { TTSPlaybackInfo, usePlaybackInfo } from './usePlaybackInfo';
 import { useCountdownLabel } from './useCountdownLabel';
-import { formatRate } from './SpeedRuler';
+import { formatRate, formatWpm } from './SpeedRuler';
 import BufferingRing from './BufferingRing';
 import { getTTSMiniPlayerBottomOffset } from '../../utils/ttsMiniPlayerPosition';
 
@@ -98,6 +98,7 @@ type TTSMiniPlayerProps = {
   timeoutTimestamp: number;
   chapterRemainingSec: number | null;
   bookRemainingSec?: number | null;
+  ttsLang?: string;
   gridInsets: Insets;
   onTogglePlay: () => void;
   onBackward: (byMark: boolean) => void;
@@ -133,6 +134,7 @@ const TTSMiniPlayer = ({
   timeoutTimestamp,
   chapterRemainingSec,
   bookRemainingSec,
+  ttsLang,
   gridInsets,
   onTogglePlay,
   onBackward,
@@ -430,7 +432,7 @@ const TTSMiniPlayer = ({
               <SpeedSettingsIcon
                 size={iconSize26}
                 zoom={textZoom}
-                label={formatRate(viewSettings?.ttsRate ?? 1.0)}
+                label={`${formatRate(viewSettings?.ttsRate ?? 1.0)} · ${formatWpm(viewSettings?.ttsRate ?? 1.0, ttsLang)}`}
               />
             </button>
             <button

@@ -59,7 +59,7 @@ import TTSLyricsView from './TTSLyricsView';
 import BufferingRing from './BufferingRing';
 import { TTSLyrics, useTTSLyrics } from './useTTSLyrics';
 import { usePlayerResize } from './usePlayerResize';
-import SpeedRuler, { formatRate } from './SpeedRuler';
+import SpeedRuler, { formatRate, formatWpm } from './SpeedRuler';
 import PitchRuler from './PitchRuler';
 import TTSChaptersView from './TTSChaptersView';
 import { TTS_STOP_AT_CHAPTER_END } from '@/services/tts/TTSSessionManager';
@@ -816,7 +816,9 @@ const TTSPlayerSheet = ({
               onClick={() => setView('speed')}
               className='not-eink:bg-base-200 eink-bordered flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl'
             >
-              <span className='text-sm font-semibold tabular-nums'>{formatRate(rate)}</span>
+              <span className='text-sm font-semibold tabular-nums'>
+                {formatRate(rate)} · {formatWpm(rate, ttsLang)}
+              </span>
               <span className='text-base-content/60 max-w-full truncate px-1 text-xs'>
                 {_('Speed')}
               </span>

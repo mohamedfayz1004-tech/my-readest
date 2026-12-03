@@ -4,6 +4,7 @@ export class TTSUtils {
   private static readonly LOCAL_STORAGE_KEY = 'ttsPreferredVoices';
   private static readonly PREFERRED_CLIENT_KEY = 'preferredClient';
   private static readonly FAVORITE_VOICES_KEY = 'ttsFavoriteVoices';
+  private static readonly FAVORITE_VOICE_BY_LANG_KEY = 'ttsFavoriteVoiceByLang';
 
   private static normalizeLanguage(language: string): string {
     if (!language) return 'n/a';
@@ -100,6 +101,52 @@ export class TTSUtils {
       return !isFavorite;
     }
     return isFavorite;
+  }
+
+  // A per-language favorite (Arabic/English) used to auto-select a voice when
+  // TTS starts on content in that language. Kept separate from the global
+  // favorites list so starring a voice for Arabic does not reorder English.
+  static setFavoriteVoiceForLang(language: string, engine: string, voiceId: string): void {
+    if (!language || !engine || !voiceId) return;
+    const lang = this.normalizeLanguage(language);
+    const stored = this.getFavoriteVoiceByLang();
+    stored[lang] = { engine, voiceId };
+    try {
+      localStorage.setItem(this.FAVORITE_VOICE_BY_LANG_KEY, JSON.stringify(stored));
+    } catch {
+      // Storage full or blocked: nothing changed.
+    }
+  }
+
+  static getFavoriteVoiceForLang(language: string): { engine: string; voiceId: string } | null {
+    if (!language) return null;
+    return this.getFavoriteVoiceByLang()[this.normalizeLanguage(language)] ?? null;
+  }
+
+  // The voice auto-selected for a language: the starred favorite when the
+  // client offers it, else the first matching local voice.
+  static selectVoiceForLang(
+    voices: TTSVoice[],
+    language: string,
+    favorite: { voiceId: string } | null,
+  ): TTSVoice | null {
+    const lang = this.normalizeLanguage(language);
+    const matches = voices.filter(
+      (voice) =>
+        !voice.disabled &&
+        (voice.lang === MULTILINGUAL_LANG || this.normalizeLanguage(voice.lang) === lang),
+    );
+    if (!matches.length) return null;
+    return (favorite && matches.find((voice) => voice.id === favorite.voiceId)) ?? matches[0]!;
+  }
+
+  private static getFavoriteVoiceByLang(): Record<string, { engine: string; voiceId: string }> {
+    try {
+      const stored = JSON.parse(localStorage.getItem(this.FAVORITE_VOICE_BY_LANG_KEY) ?? '{}');
+      return stored && typeof stored === 'object' ? stored : {};
+    } catch {
+      return {};
+    }
   }
 
   private static getPreferences(): Record<string, string> {

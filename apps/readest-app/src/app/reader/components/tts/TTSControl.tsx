@@ -143,6 +143,7 @@ const TTSControl: React.FC<TTSControlProps> = ({ bookKey, gridInsets }) => {
           timeoutTimestamp={tts.timeoutTimestamp}
           chapterRemainingSec={tts.chapterRemainingSec}
           bookRemainingSec={tts.bookRemainingSec}
+          ttsLang={tts.ttsLang}
           gridInsets={gridInsets}
           onTogglePlay={tts.handleTogglePlay}
           onBackward={tts.handleBackward}
