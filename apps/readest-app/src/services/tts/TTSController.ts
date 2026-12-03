@@ -1058,6 +1058,7 @@ export class TTSController extends EventTarget {
     if (ocrPage) {
       try {
         await ocrPage(sectionIndex, doc);
+        await this.#switchToArabicIfArabic(doc);
       } catch (error) {
         console.warn('[TTS] OCR skipped:', error);
       }
@@ -2526,6 +2527,17 @@ export class TTSController extends EventTarget {
     } else {
       await this.#handleNavigationWithSSML(ssml, isPlaying);
     }
+  }
+
+  // OCR output, not metadata, decides the voice: a scanned Arabic book whose
+  // title/filename carries no Arabic must still be read by an Arabic voice.
+  async #switchToArabicIfArabic(doc: Document) {
+    if (this.ttsLang === 'ar') return;
+    const text = doc.body?.textContent ?? '';
+    if (!text) return;
+    const arabic = (text.match(/[\u0600-\u06FF]/g) ?? []).length;
+    const latin = (text.match(/[A-Za-z]/g) ?? []).length;
+    if (arabic > latin) await this.setLang('ar');
   }
 
   async setLang(lang: string) {

@@ -254,10 +254,11 @@ const FoliateViewer: React.FC<{
   const lastOcrSection = useRef(0);
   const ocrReadyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [ocrCacheInfo, setOcrCacheInfo] = useState<{ pages: number; bytes: number } | null>(null);
+  const [ocrLang, setOcrLang] = useState<'ar' | 'en' | null>(null);
   const ocrVisible = ocrStatus !== null;
   useEffect(() => {
     if (!ocrVisible) return;
-    const book = bookData?.book as
+    const book = bookData?.bookDoc as
       | { ocrCacheStats?: () => Promise<{ pages: number; bytes: number }> }
       | undefined;
     void book?.ocrCacheStats?.().then((stats) => stats && setOcrCacheInfo(stats));
@@ -319,7 +320,9 @@ const FoliateViewer: React.FC<{
   // on the foliate book; TTS calls it lazily and the pdf.js render hook rebuilds
   // spans on zoom/resize from the cached PDF-space boxes.
   useEffect(() => {
-    const book = bookData?.book as {
+    // Register on the foliate BookDoc (the same object as `view.book`), NOT the
+    // Book metadata in the store: TTSController reads `this.view.book.ocrPage`.
+    const book = bookData?.bookDoc as {
       ocrPage?: (sectionIndex: number, doc: Document) => Promise<boolean>;
       ocrCancel?: () => void;
       ocrPause?: () => void;
@@ -329,9 +332,11 @@ const FoliateViewer: React.FC<{
       ocrStats?: () => { pages: number; words: number };
       ocrCacheStats?: () => Promise<{ pages: number; bytes: number }>;
       ocrClearCache?: () => Promise<void>;
+      ocrSetLang?: (lang: 'ar' | 'en') => void;
       getPDFPage?: (index: number) => Promise<unknown>;
       primaryLanguage?: string;
     } | null;
+    const meta = bookData?.book;
     if (!book || !bookData?.bookDoc) return;
     // Default-on: lazy OCR runs only when TTS hits an unusable text layer.
     // Set `ocrScannedPages: false` to opt out.
@@ -349,13 +354,18 @@ const FoliateViewer: React.FC<{
     let current = new AbortController();
     let ocrPages = 0;
     let ocrWords = 0;
+    let ocrLangOverride: 'arabic' | 'latin' | null = null;
+    const title = String(meta?.title ?? '');
+    const arabicTitle = /[\u0600-\u06FF]/.test(title);
     const expectedScripts: ('arabic' | 'latin')[] = String(
       (book as { primaryLanguage?: string }).primaryLanguage ?? '',
     )
       .toLowerCase()
-      .startsWith('ar')
+      .startsWith('ar') || arabicTitle
       ? ['arabic']
       : ['latin'];
+    const scriptsFor = (): ('arabic' | 'latin')[] =>
+      ocrLangOverride ? [ocrLangOverride] : expectedScripts;
 
     const render = async (sectionIndex: number, doc: Document, signal: AbortSignal) => {
       const page = await book.getPDFPage!(sectionIndex);
@@ -364,7 +374,7 @@ const FoliateViewer: React.FC<{
         doc: book as never,
         pageNumber: sectionIndex + 1,
         textItems: collectTextItems(doc),
-        expectedScripts,
+        expectedScripts: scriptsFor(),
         provider,
         signal,
         onProgress: (progress) => {
@@ -408,7 +418,7 @@ const FoliateViewer: React.FC<{
                 doc: book as never,
                 pageNumber: page,
                 textItems: [],
-                expectedScripts,
+                expectedScripts: scriptsFor(),
                 provider,
                 signal: new AbortController().signal,
               });
@@ -420,6 +430,9 @@ const FoliateViewer: React.FC<{
 
     book.ocrCancel = () => current.abort();
     book.ocrStats = () => ({ pages: ocrPages, words: ocrWords });
+    book.ocrSetLang = (lang) => {
+      ocrLangOverride = lang === 'ar' ? 'arabic' : 'latin';
+    };
     book.ocrCacheStats = () => cache.getBookCacheStats(bookKey);
     book.ocrClearCache = async () => {
       await cache.clearBookCache(bookKey);
@@ -536,7 +549,7 @@ const FoliateViewer: React.FC<{
                 doc: book as never,
                 pageNumber: page,
                 textItems: [],
-                expectedScripts,
+                expectedScripts: scriptsFor(),
                 provider,
                 signal: new AbortController().signal,
               });
@@ -558,6 +571,7 @@ const FoliateViewer: React.FC<{
       book.ocrStartBook = undefined;
       book.ocrAutoInject = undefined;
       book.ocrStats = undefined;
+      book.ocrSetLang = undefined;
       book.ocrCacheStats = undefined;
       book.ocrClearCache = undefined;
     };
@@ -1007,6 +1021,18 @@ const FoliateViewer: React.FC<{
       // closed-over `isDarkMode` is the theme the reader mounted in.
       applyThemeModeClass(detail.doc, useThemeStore.getState().isDarkMode);
       applyScrollModeClass(detail.doc, viewSettings.scrolled || false);
+      if (
+        bookDoc.rendition?.layout === 'pre-paginated' &&
+        (viewSettings as { ocrScannedPages?: boolean }).ocrScannedPages !== false
+      ) {
+        const layer = detail.doc.querySelector('.textLayer');
+        const textLen = layer?.textContent?.trim().length ?? 0;
+        if (textLen === 0) {
+          setOcrStatus((current) =>
+            current ?? { text: 'Scanned page — tap Scan', error: false, progress: 0 },
+          );
+        }
+      }
       applyEinkModeAttribute(detail.doc, viewSettings.isEink || false);
       if (viewRef.current) applyOrientationMedia(detail.doc, isLandscapeBox(viewRef.current));
       applyScrollbarStyle(document, viewSettings.hideScrollbar || false);
@@ -2124,7 +2150,7 @@ const FoliateViewer: React.FC<{
               type='button'
               className='pointer-events-auto ms-2 rounded bg-white/20 px-1'
               onClick={() => {
-                const book = bookData?.book as
+                const book = bookData?.bookDoc as
                   | { ocrPage?: (i: number, d: Document) => Promise<boolean> }
                   | undefined;
                 void book?.ocrPage?.(lastOcrSection.current, document);
@@ -2144,10 +2170,50 @@ const FoliateViewer: React.FC<{
               <span className='ms-2 inline-flex gap-1'>
                 <button
                   type='button'
+                  className={clsx(
+                    'pointer-events-auto rounded px-1',
+                    ocrLang === 'ar' ? 'bg-white text-black' : 'bg-white/20',
+                  )}
+                  onClick={() => {
+                    setOcrLang('ar');
+                    (bookData?.bookDoc as { ocrSetLang?: (l: 'ar' | 'en') => void })?.ocrSetLang?.(
+                      'ar',
+                    );
+                    void (
+                      bookData?.bookDoc as {
+                        ocrPage?: (i: number, d: Document) => Promise<boolean>;
+                      }
+                    )?.ocrPage?.(lastOcrSection.current, document);
+                  }}
+                >
+                  AR
+                </button>
+                <button
+                  type='button'
+                  className={clsx(
+                    'pointer-events-auto rounded px-1',
+                    ocrLang === 'en' ? 'bg-white text-black' : 'bg-white/20',
+                  )}
+                  onClick={() => {
+                    setOcrLang('en');
+                    (bookData?.bookDoc as { ocrSetLang?: (l: 'ar' | 'en') => void })?.ocrSetLang?.(
+                      'en',
+                    );
+                    void (
+                      bookData?.bookDoc as {
+                        ocrPage?: (i: number, d: Document) => Promise<boolean>;
+                      }
+                    )?.ocrPage?.(lastOcrSection.current, document);
+                  }}
+                >
+                  EN
+                </button>
+                <button
+                  type='button'
                   className='pointer-events-auto rounded bg-white/20 px-1'
                   onClick={() =>
                     void (
-                      bookData?.book as { ocrStartBook?: () => Promise<void> }
+                      bookData?.bookDoc as { ocrStartBook?: () => Promise<void> }
                     )?.ocrStartBook?.()
                   }
                 >
@@ -2156,7 +2222,7 @@ const FoliateViewer: React.FC<{
                 <button
                   type='button'
                   className='pointer-events-auto rounded bg-white/20 px-1'
-                  onClick={() => (bookData?.book as { ocrPause?: () => void })?.ocrPause?.()}
+                  onClick={() => (bookData?.bookDoc as { ocrPause?: () => void })?.ocrPause?.()}
                 >
                   Pause
                 </button>
@@ -2164,7 +2230,7 @@ const FoliateViewer: React.FC<{
                   type='button'
                   className='pointer-events-auto rounded bg-white/20 px-1'
                   onClick={() => {
-                    (bookData?.book as { ocrCancel?: () => void })?.ocrCancel?.();
+                    (bookData?.bookDoc as { ocrCancel?: () => void })?.ocrCancel?.();
                     setOcrStatus(null);
                   }}
                 >
@@ -2175,7 +2241,7 @@ const FoliateViewer: React.FC<{
                   className='pointer-events-auto rounded bg-white/20 px-1'
                   onClick={() =>
                     void (
-                      bookData?.book as { ocrClearCache?: () => Promise<void> }
+                      bookData?.bookDoc as { ocrClearCache?: () => Promise<void> }
                     )?.ocrClearCache?.()
                   }
                 >

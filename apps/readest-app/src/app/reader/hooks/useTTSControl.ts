@@ -838,9 +838,9 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
 
   const bookRemainingSec = useMemo(() => {
     const rate = Math.max(viewSettings?.ttsRate ?? 1, 0.1);
-    const ocrStats = (
-      bookData?.book as { ocrStats?: () => { pages: number; words: number } } | undefined
-    )?.ocrStats?.();
+const ocrStats = (
+  bookData?.bookDoc as { ocrStats?: () => { pages: number; words: number } } | undefined
+)?.ocrStats?.();
     const base = estimateBookRemainingBaseSec({
       book: bookData?.book,
       layout: bookData?.bookDoc?.rendition?.layout,
