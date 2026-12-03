@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Mock } from 'vitest';
 
 // --- Dependency mocks (must be set up before importing the hook) ---
 
@@ -2056,16 +2057,16 @@ describe('useTTSControl highlight re-apply on relocate/visibility/resize', () =>
       for (let i = 0; i < 5; i++) await Promise.resolve();
     });
     return ttsControllerInstances[0] as unknown as {
-      reapplyCurrentHighlight: ReturnType<typeof vi.fn>;
+      reapplyCurrentHighlight: Mock<[], void>;
       state: string;
-      getCapabilities: ReturnType<typeof vi.fn>;
-      prepareSpeakWords: ReturnType<typeof vi.fn>;
-      stop: ReturnType<typeof vi.fn>;
-      shutdown: ReturnType<typeof vi.fn>;
+      getCapabilities: Mock<[object], void>;
+      prepareSpeakWords: Mock<[unknown[]], void>;
+      stop: Mock<[], Promise<void>>;
+      shutdown: Mock<[], Promise<void>>;
       ttsClient: {
-        getCapabilities: ReturnType<typeof vi.fn>;
+        getCapabilities: Mock<[object], void>;
       };
-      isSoundingSentenceOnScreen: ReturnType<typeof vi.fn>;
+      isSoundingSentenceOnScreen: Mock<[], boolean>;
     };
   };
 
