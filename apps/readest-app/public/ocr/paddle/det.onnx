@@ -1,0 +1,3 @@
+// Placeholder for PaddleOCR DBNet detection model (ONNX)
+// Real model file must be placed here for offline PaddleOCR to function.
+// Provider falls back to TesseractJsProvider if ONNX init fails.

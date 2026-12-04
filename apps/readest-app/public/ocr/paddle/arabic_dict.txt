@@ -1,0 +1,2 @@
+# Arabic dictionary placeholder for PaddleOCR recognition
+# Real dictionary must be placed here for offline Arabic OCR to function.
