@@ -85,6 +85,18 @@ const QuotesPage = () => {
     }
   };
 
+  const copyBookQuotes = async (book: QuoteBook) => {
+    const title = book.title?.trim() ?? _('Untitled Book');
+    const lines = [title, '', ...book.quotes.map((q) => q.text)];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopied(`book:${book.hash}`);
+      setTimeout(() => setCopied((current) => (current === `book:${book.hash}` ? null : current)), 1500);
+    } catch {
+      // Clipboard can be blocked.
+    }
+  };
+
   return (
     <div className='bg-base-200 flex min-h-dvh w-full flex-col'>
       <header className='bg-base-100/95 border-base-content/10 sticky top-0 z-10 border-b px-3 pb-2 pt-3 backdrop-blur'>
@@ -160,6 +172,19 @@ const QuotesPage = () => {
                 <span className='badge badge-ghost badge-sm shrink-0 tabular-nums'>
                   {book.quotes.length}
                 </span>
+                <button
+                  type='button'
+                  onClick={() => void copyBookQuotes(book)}
+                  className='btn btn-ghost btn-xs text-base-content/60 h-7 min-h-7 w-7 p-0'
+                  aria-label={_('Copy all quotes from {{book}}', { book: titleOrFilename(displayBook) ?? _('Untitled Book') })}
+                  title={_('Copy all quotes from {{book}}', { book: titleOrFilename(displayBook) ?? _('Untitled Book') })}
+                >
+                  {copied === `book:${book.hash}` ? (
+                    <span className='text-[10px]'>✓</span>
+                  ) : (
+                    <MdContentCopy className='h-4 w-4' />
+                  )}
+                </button>
                 <MdKeyboardArrowDown
                   className={clsx(
                     'text-base-content/50 h-5 w-5 shrink-0 transition-transform',

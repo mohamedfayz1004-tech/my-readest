@@ -39,6 +39,7 @@ import { releaseUnblockAudio, unblockAudio } from './ttsMediaBridge';
 import { getOSPlatform } from '@/utils/misc';
 import { isSameLang, isValidLang } from '@/utils/lang';
 import { normalizeLyricText } from '@/utils/ttsLyrics';
+import { sanitizeTTSText } from '@/utils/ttsSanitizer';
 import {
   computeWordOffsets,
   getTextSubRange,
@@ -281,6 +282,11 @@ export class TTSController extends EventTarget {
   // highlight at the sentence level even then. Sentence highlighting is assumed
   // supported by every client, so 'word' falls back to it automatically.
   #highlightGranularity: TTSHighlightGranularity = 'word';
+  // Persistent highlight target while TTS is playing or paused: the Range whose
+  // highlight stays painted until TTS explicitly stops. Re-applied after
+  // re-renders, scroll, resize, relocate, and background resume so the highlight
+  // never disappears while reading continues.
+  #activeHighlightRange: Range | null = null;
 
   #state: TTSState = 'stopped';
   #terminated = false;
@@ -864,29 +870,36 @@ export class TTSController extends EventTarget {
   }
 
   #getHighlighter() {
-    return (range: Range) => {
+    return (range: Range, sectionIndex?: number) => {
       if (this.ttsClient.getCapabilities().textHighlight === false) return;
       // Suppress the sentence highlight that foliate's setMark draws when the
       // active client highlights word-by-word. The flag is only set around the
       // synchronous setMark call, so word draws (dispatchSpeakWord) and paused
       // navigation still highlight normally.
       if (this.#suppressMarkHighlight) return;
+      const section = sectionIndex ?? this.#ttsSectionIndex;
       const content = this.#getPrimaryContent();
       if (!content) return;
       const { doc, index, overlayer } = content;
-      if (!doc || index === undefined || index !== this.#ttsSectionIndex) {
-        return;
-      }
+      if (!doc || index === undefined || index !== section) return;
       try {
         const cfi = this.view.getCFI(index, expandRangeOverRuby(range));
         const visibleRange = this.view.resolveCFI(cfi).anchor(doc);
-        // A stale range (re-applied after a relocate that changed the section
-        // content) resolves to nothing in the current doc; overlayer.add would
-        // then dereference a null range. Skip instead.
-        if (!visibleRange) return;
-        const { style, color } = this.options;
-        overlayer?.remove(HIGHLIGHT_KEY);
-        overlayer?.add(HIGHLIGHT_KEY, visibleRange, Overlayer[style], { color });
+        // Only replace the existing highlight when the new range fully resolves
+        // to a valid, connected range with non-empty rects. Otherwise keep the
+        // current sentence highlight painted — never let a missing word-boundary
+        // match, out-of-bounds offset, or empty rects wipe it while TTS reads on.
+        if (
+          visibleRange &&
+          visibleRange.startContainer.isConnected &&
+          visibleRange.getClientRects().length > 0
+        ) {
+          overlayer?.remove(HIGHLIGHT_KEY);
+          overlayer?.add(HIGHLIGHT_KEY, visibleRange, Overlayer[this.options.style], {
+            color: this.options.color,
+          });
+          this.#activeHighlightRange = visibleRange.cloneRange();
+        }
       } catch (e) {
         console.error('Failed to highlight range', e);
       }
@@ -905,6 +918,14 @@ export class TTSController extends EventTarget {
       overlayer?.remove(SENTENCE_KEY);
       overlayer?.remove(SEEK_PREVIEW_KEY);
     }
+  }
+
+  // Explicitly clears the highlight and drops the persistent target — called
+  // only on stop/shutdown, never on section change or relocate. reapplyCurrentHighlight()
+  // keeps the highlight alive while TTS is playing or paused.
+  stopHighlight() {
+    this.#clearAllHighlights();
+    this.#activeHighlightRange = null;
   }
 
   updateHighlightOptions(options: TTSHighlightOptions) {
@@ -939,6 +960,7 @@ export class TTSController extends EventTarget {
   #setSectionIndex(sectionIndex: number) {
     if (this.#ttsSectionIndex === sectionIndex) return;
     this.#ttsSectionIndex = sectionIndex;
+    this.#activeHighlightRange = null;
     this.dispatchEvent(
       new CustomEvent('tts-section-change', {
         detail: { sectionIndex },
@@ -1149,7 +1171,9 @@ export class TTSController extends EventTarget {
         const text = entry.range.toString();
         sentences.push({
           ...entry,
-          text: this.#skipInlineAnnotations ? stripInlineReadingAnnotations(text) : text,
+          text: sanitizeTTSText(
+            this.#skipInlineAnnotations ? stripInlineReadingAnnotations(text) : text,
+          ),
         });
       }
     }
@@ -2447,6 +2471,7 @@ export class TTSController extends EventTarget {
       this.#currentSpeakAbortController.abort();
     }
     await this.ttsClient.stop(handover).catch((e) => this.error(e));
+    if (!handover) this.stopHighlight();
 
     if (this.#currentSpeakPromise) {
       const timeout = new Promise((_, reject) =>
@@ -2932,20 +2957,23 @@ export class TTSController extends EventTarget {
   }
 
   // Re-apply the active highlight after the view relocates (page turn,
-  // re-render). In word mode this re-draws the current word so the sentence
-  // never reappears over it; otherwise it re-draws the sentence.
+  // re-render), scroll, resize, or background resume. The sentence/word
+  // highlight is never cleared here while TTS is playing or paused — it is
+  // only cleared by stop(). If the cached Range was detached by a re-render,
+  // re-resolve it from the stored target before painting.
   reapplyCurrentHighlight() {
     if (!this.#attached) return;
     if (this.ttsClient.getCapabilities().textHighlight === false) return;
+    if (this.state === 'stopped') return;
+
+    // Word mode: re-apply the active word + sentence tint.
     if (this.#wordHighlightActive && this.#lastSpeakWordRange) {
       if (this.#speakWordBaseRange) this.#drawSentenceTint(this.#speakWordBaseRange);
       this.#getHighlighter()(this.#lastSpeakWordRange.cloneRange());
       return;
     }
     // Word mode during playback: between a sentence's mark and its first word
-    // boundary only the sentence tint shows; re-drawing the full sentence here
-    // is exactly the flash word mode suppresses at setMark. Paused/stopped
-    // states keep the sentence re-draw (navigation UX).
+    // boundary only the sentence tint shows.
     if (
       this.state === 'playing' &&
       this.ttsClient.getCapabilities().wordBoundaries &&
@@ -2955,7 +2983,9 @@ export class TTSController extends EventTarget {
       if (range) this.#drawSentenceTint(range);
       return;
     }
-    const range = this.#getTts()?.getLastRange();
+    // Fall back to the persistent sentence/word highlight target. Re-resolve
+    // detached/collapsed ranges from the stored CFI-backed range.
+    const range = this.#activeHighlightRange ?? this.#getTts()?.getLastRange();
     if (range) this.#getHighlighter()(range.cloneRange());
   }
 
