@@ -24,8 +24,8 @@ const REC_INPUT_HEIGHT = 48;
 const REC_INPUT_WIDTH = 320;
 // DBNet max edge: longest side ≤ 960, dimensions rounded to multiple of 32
 const DET_MAX_EDGE = 960;
-const DET_THRESH = 0.05;
-const DET_BOX_MIN_AREA = 20;
+const DET_THRESH = 0.03;
+const DET_BOX_MIN_AREA = 8;
 
 type OrtSession = any;
 
@@ -102,7 +102,7 @@ export class PaddleOcrProvider implements OCRProvider {
 
     // Complement DBNet with horizontal strip boxes to catch all text lines
     const stripH = 28;
-    const stripPitch = 30;
+    const stripPitch = 40;
     let stripY = 0;
     while (stripY < origHeight) {
       boxes.push({
@@ -136,10 +136,11 @@ export class PaddleOcrProvider implements OCRProvider {
       const crop = this.cropLine(pixelData, box);
       if (crop.data.length === 0) continue;
 
-      // Preprocess for recognition (height = 48, preserve aspect ratio)
-      const recInput = this.preprocessRec(crop.data, crop.width, crop.height);
+      // Preprocess for recognition (height = 48, dynamic width to avoid squishing long lines)
+      const recW = Math.max(REC_INPUT_WIDTH, Math.ceil((crop.width / crop.height) * REC_INPUT_HEIGHT));
+      const recInput = this.preprocessRec(crop.data, crop.width, crop.height, recW);
       const TensorCtor = (this.ort as any).Tensor;
-      const recTensor = new TensorCtor('float32', recInput, [1, 3, REC_INPUT_HEIGHT, REC_INPUT_WIDTH]);
+      const recTensor = new TensorCtor('float32', recInput, [1, 3, REC_INPUT_HEIGHT, recW]);
 
       let recOutput: any;
       try {
@@ -161,7 +162,14 @@ export class PaddleOcrProvider implements OCRProvider {
       const C = dims[2]!;
 
       // CTC greedy decode
-      const lineText = this.ctcDecode(output as Float32Array, T, C, dict);
+      let lineText = this.ctcDecode(output as Float32Array, T, C, dict);
+
+      // PP-OCRv3 Arabic outputs visual LTR order; reverse to logical RTL
+      // when the line contains Arabic characters (preserves embedded Latin/digit runs)
+      if (/[\u0600-\u06FF]/.test(lineText)) {
+        lineText = this.reverseArabicLine(lineText);
+      }
+
       if (!lineText.trim()) continue;
 
       // Split line into words with proportional bboxes
@@ -279,8 +287,8 @@ export class PaddleOcrProvider implements OCRProvider {
         // Allow WASM backend to fully populate input/output names on sessions
         await new Promise((r) => setTimeout(r, 150));
 
-        this.arDict = arDictText.split('\n').filter(Boolean);
-        this.enDict = enDictText.split('\n').filter(Boolean);
+        this.arDict = this.loadDict(arDictText);
+        this.enDict = this.loadDict(enDictText);
       } catch (error) {
         console.warn('PaddleOCR: ONNX init failed', error);
         this.detSession = null;
@@ -290,6 +298,12 @@ export class PaddleOcrProvider implements OCRProvider {
       }
     })();
     return this.initPromise;
+  }
+
+  private loadDict(text: string): string[] {
+    // Strip UTF-8 BOM if present, split on newlines, drop blank lines
+    const cleaned = text.replace(/^\uFEFF/, '');
+    return cleaned.split('\n').map((line) => line.trim()).filter(Boolean);
   }
 
   // ========================================================================
@@ -498,15 +512,16 @@ export class PaddleOcrProvider implements OCRProvider {
     data: Uint8ClampedArray,
     srcW: number,
     srcH: number,
+    dstW: number,
   ): Float32Array {
-    const w = REC_INPUT_WIDTH;
+    const w = dstW;
     const h = REC_INPUT_HEIGHT;
     const out = new Float32Array(1 * 3 * h * w);
 
-    // Resize to height = 48, preserve aspect ratio
+    // Resize to height = 48, preserve aspect ratio (dstW already computed dynamically)
     const scale = h / srcH;
-    const dstW = Math.min(w, Math.max(1, Math.round(srcW * scale)));
-    const resized = this.resizeBilinear(data, srcW, srcH, dstW, h);
+    const resizedDstW = Math.min(w, Math.max(1, Math.round(srcW * scale)));
+    const resized = this.resizeBilinear(data, srcW, srcH, resizedDstW, h);
 
     // Convert to grayscale, normalize (px/255 - 0.5) / 0.5, replicate to 3 channels
     let idx = 0;
@@ -563,15 +578,42 @@ export class PaddleOcrProvider implements OCRProvider {
       }
       if (maxIdx === prevIdx) continue;
 
-      // Map index to character: index 1..dict.length → dict[index-1]
-      // index 0 = blank, indices > dict.length = skip
+      // Map index to character:
+      //   0 = blank, 1..dict.length → dict[index-1], dict.length+1 → space
+      //   indices > dict.length + 1 = skip
       if (maxIdx >= 1 && maxIdx <= dict.length) {
         result += dict[maxIdx - 1];
+      } else if (maxIdx === dict.length + 1) {
+        result += ' ';
       }
       prevIdx = maxIdx;
     }
 
     return result;
+  }
+
+  // Reverse a visually-ordered Arabic line into logical RTL order.
+  // Splits into Arabic / non-Arabic runs, reverses run order, reverses chars
+  // within Arabic runs, keeps Latin/digit runs as-is.
+  private reverseArabicLine(line: string): string {
+    const runs: { arabic: boolean; text: string }[] = [];
+    let i = 0;
+    while (i < line.length) {
+      const isArabic = /[\u0600-\u06FF]/.test(line[i]!);
+      let j = i;
+      while (j < line.length && /[\u0600-\u06FF]/.test(line[j]!) === isArabic) {
+        j++;
+      }
+      runs.push({ arabic: isArabic, text: line.slice(i, j) });
+      i = j;
+    }
+    // Reverse run order; reverse chars within Arabic runs only
+    const out: string[] = [];
+    for (let r = runs.length - 1; r >= 0; r--) {
+      const run = runs[r]!;
+      out.push(run.arabic ? run.text.split('').reverse().join('') : run.text);
+    }
+    return out.join('');
   }
 
   // ========================================================================
