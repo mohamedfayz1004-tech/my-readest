@@ -115,6 +115,9 @@ export class PaddleOcrProvider implements OCRProvider {
       stripY += stripPitch;
     }
 
+    // NMS: deduplicate overlapping boxes (same line recognized twice)
+    boxes = this.nmsBoxes(boxes);
+
     // Sort boxes top-to-bottom
     boxes.sort((a, b) => a.y0 - b.y0);
 
@@ -165,10 +168,17 @@ export class PaddleOcrProvider implements OCRProvider {
       const C = dims[2]!;
 
       // CTC greedy decode
-      let lineText = this.ctcDecode(output as Float32Array, T, C, dict);
+      const decoded = this.ctcDecode(output as Float32Array, T, C, dict);
+      let lineText = decoded.text;
+      const confidence = decoded.confidence;
 
-      // PP-OCRv3 Arabic outputs visual LTR order; reverse to logical RTL
-      // when the line contains Arabic characters (preserves embedded Latin/digit runs)
+      // Confidence filter: drop low-confidence lines (border noise, gibberish)
+      if (confidence < 0.65) continue;
+
+      // When lang is Arabic, drop pure-Latin gibberish lines (0 Arabic chars, 0 digits)
+      if (useArabic && !/[\u0600-\u06FF]/.test(lineText) && !/\d/.test(lineText)) continue;
+
+      // PP-OCRv3 Arabic outputs visual LTR word order; reverse to logical RTL
       if (/[\u0600-\u06FF]/.test(lineText)) {
         lineText = this.reverseArabicLine(lineText);
       }
@@ -556,6 +566,51 @@ export class PaddleOcrProvider implements OCRProvider {
     return boxes;
   }
 
+  // IoU of two axis-aligned boxes
+  private computeIoU(a: LineBox, b: LineBox): number {
+    const ix0 = Math.max(a.x0, b.x0);
+    const iy0 = Math.max(a.y0, b.y0);
+    const ix1 = Math.min(a.x1, b.x1);
+    const iy1 = Math.min(a.y1, b.y1);
+    const iw = Math.max(0, ix1 - ix0);
+    const ih = Math.max(0, iy1 - iy0);
+    const inter = iw * ih;
+    const areaA = Math.max(0, a.x1 - a.x0) * Math.max(0, a.y1 - a.y0);
+    const areaB = Math.max(0, b.x1 - b.x0) * Math.max(0, b.y1 - b.y0);
+    const union = areaA + areaB - inter;
+    return union > 0 ? inter / union : 0;
+  }
+
+  // Vertical overlap ratio of the smaller box
+  private computeVerticalOverlap(a: LineBox, b: LineBox): number {
+    const oy0 = Math.max(a.y0, b.y0);
+    const oy1 = Math.min(a.y1, b.y1);
+    const oh = Math.max(0, oy1 - oy0);
+    const ha = Math.max(0, a.y1 - a.y0);
+    const hb = Math.max(0, b.y1 - b.y0);
+    const minH = Math.min(ha, hb);
+    return minH > 0 ? oh / minH : 0;
+  }
+
+  // NMS: drop boxes that overlap heavily with a higher-score box
+  private nmsBoxes(boxes: LineBox[]): LineBox[] {
+    const sorted = [...boxes].sort((a, b) => b.score - a.score);
+    const kept: LineBox[] = [];
+    for (const box of sorted) {
+      let dup = false;
+      for (const k of kept) {
+        const iou = this.computeIoU(box, k);
+        const vo = this.computeVerticalOverlap(box, k);
+        if (iou > 0.35 || vo > 0.60) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) kept.push(box);
+    }
+    return kept;
+  }
+
   // ========================================================================
   // Recognition preprocessing
   // ========================================================================
@@ -645,11 +700,13 @@ export class PaddleOcrProvider implements OCRProvider {
   // CTC greedy decode
   // ========================================================================
 
-  private ctcDecode(output: Float32Array, T: number, C: number, dict: string[]): string {
+  private ctcDecode(output: Float32Array, T: number, C: number, dict: string[]): { text: string; confidence: number } {
     const blank = 0;
     let result = '';
     let prevIdx = -1;
     const len = output.length;
+    let peakSum = 0;
+    let peakCount = 0;
 
     for (let t = 0; t < T; t++) {
       const rowStart = t * C;
@@ -682,15 +739,19 @@ export class PaddleOcrProvider implements OCRProvider {
       } else if (maxIdx === dict.length + 1) {
         result += ' ';
       }
+      peakSum += maxVal;
+      peakCount++;
       prevIdx = maxIdx;
     }
 
-    return result;
+    const confidence = peakCount > 0 ? peakSum / peakCount : 0;
+    return { text: result, confidence };
   }
 
   // Reverse a visually-ordered Arabic line into logical RTL order.
-  // Splits into Arabic / non-Arabic runs, reverses run order, reverses chars
-  // within Arabic runs, keeps Latin/digit runs as-is.
+  // PP-OCRv3 Arabic outputs words in visual LTR order (left-to-right on the
+  // page), so reverse word order AND character order within each Arabic run
+  // to obtain proper logical RTL reading order.
   private reverseArabicLine(line: string): string {
     const runs: { arabic: boolean; text: string }[] = [];
     let i = 0;

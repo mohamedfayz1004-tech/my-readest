@@ -10,7 +10,7 @@ import { buildOnlineOcrPrompt } from './onlineOcrPrompt';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const GEMINI_MODEL = 'gemini-3.8-flash';
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
-const REQUEST_TIMEOUT_MS = 60_000;
+const REQUEST_TIMEOUT_MS = 15_000;
 
 interface CooldownRecord {
   until: number;
@@ -93,9 +93,9 @@ export class GeminiOcrProvider implements OCRProvider {
 
       clearTimeout(timeoutId);
 
-      if (response.status === 429) {
+      if (response.status === 429 || response.status === 503) {
         this.recordCooldown(model);
-        throw new Error('Gemini rate limited (429)');
+        throw new Error(`Gemini ${response.status === 503 ? 'unavailable (503)' : 'rate limited (429)'}`);
       }
       if (response.status === 401) {
         this.clearCooldown(model);
