@@ -247,7 +247,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
         role='banner'
         aria-label={_('Header Bar')}
         className={clsx(
-          `header-bar bg-base-100 absolute top-0 flex h-11 w-full items-center`,
+          `header-bar bg-base-100/90 backdrop-blur-md absolute top-0 flex h-11 w-full items-center`,
           // The desktop wrapper has no z-index, so at z-10 the open menu ties
           // with the page chrome rendered later (the footer's tap strip) and
           // loses where they overlap (#7966).
@@ -302,7 +302,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
             )}
             <button
               title={_('Go to Library')}
-              className='btn btn-ghost hidden h-8 min-h-8 w-8 p-0 sm:flex'
+              className='btn btn-ghost hidden h-10 min-h-10 w-10 p-0 sm:flex'
               onClick={onGoToLibrary}
             >
               <VscLibrary size={iconSize18} className='fill-base-content' />
@@ -327,7 +327,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
               className='exclude-title-bar-mousedown dropdown-bottom dropdown-center'
               menuClassName='relative!'
               buttonClassName={clsx(
-                'btn btn-ghost h-8 min-h-8 w-8 p-0',
+                'btn btn-ghost h-10 min-h-10 w-10 p-0',
                 viewSettings?.annotationQuickAction && 'bg-base-300/50',
               )}
               toggleButton={
@@ -383,7 +383,7 @@ const HeaderBar: React.FC<HeaderBarProps> = ({
             label={_('View Options')}
             containerClassName='h-8'
             className='exclude-title-bar-mousedown dropdown-bottom dropdown-end'
-            buttonClassName='btn btn-ghost h-8 min-h-8 w-8 p-0 mt-0'
+            buttonClassName='btn btn-ghost h-10 min-h-10 w-10 p-0 mt-0'
             toggleButton={<MdOutlineMenu />}
             onToggle={handleToggleDropdown}
           >

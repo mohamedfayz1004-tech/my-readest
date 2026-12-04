@@ -11,17 +11,17 @@ const url = 'https://web.readest.com/';
 // What search results show for web.readest.com, so it names what people search
 // for. The installed apps set their own window titles, and the reader replaces
 // this with the book's title.
-const title = 'Readest Web — Free Online EPUB Reader';
+const title = 'Winner Reader — Free Online EPUB Reader';
 const description =
-  'Read EPUB, PDF and other ebooks in your browser with Readest: free, no install, ' +
-  'with highlights, notes and read aloud. Syncs with the Readest apps.';
+  'Read EPUB, PDF and other ebooks in your browser with Winner Reader: free, no install, ' +
+  'with highlights, notes and read aloud. Syncs with the Winner Reader apps.';
 const previewImage = 'https://cdn.readest.com/images/open_graph_preview_read_now.png';
 
 export const metadata: Metadata = {
   metadataBase: new URL(url),
   title: {
     default: title,
-    template: '%s | Readest',
+    template: '%s | Winner Reader',
   },
   description,
   generator: 'Next.js',
@@ -29,7 +29,7 @@ export const metadata: Metadata = {
   keywords: ['epub', 'pdf', 'ebook', 'reader', 'readest', 'pwa'],
   authors: [
     {
-      name: 'readest',
+      name: 'Winner Reader',
       url: 'https://github.com/readest/readest',
     },
   ],
@@ -39,7 +39,7 @@ export const metadata: Metadata = {
   },
   appleWebApp: {
     capable: true,
-    title: 'Readest',
+    title: 'Winner Reader',
     statusBarStyle: 'default',
   },
   openGraph: {

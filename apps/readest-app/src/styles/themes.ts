@@ -152,8 +152,8 @@ export const themes = [
     name: 'default',
     label: _('Default'),
     colors: {
-      light: generateLightPalette({ fg: '#171717', bg: '#ffffff', primary: '#0066cc' }),
-      dark: generateDarkPalette({ fg: '#e0e0e0', bg: '#222222', primary: '#77bbee' }),
+      light: generateLightPalette({ fg: '#1C1917', bg: '#FDFCFA', primary: '#B8860B' }),
+      dark: generateDarkPalette({ fg: '#F1F5F9', bg: '#0B0F14', primary: '#06B6D4' }),
     },
   },
   {
