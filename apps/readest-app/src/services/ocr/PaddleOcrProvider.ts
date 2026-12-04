@@ -322,7 +322,43 @@ export class PaddleOcrProvider implements OCRProvider {
     return { data: imgData.data, width: canvas.width, height: canvas.height };
   }
 
-  // Bilinear resize: src RGBA → dst RGBA
+  // Fast canvas-based resize using native drawImage (high-quality smoothing),
+  // with JS bilinear fallback when canvas is unavailable.
+  private fastResizeCanvas(
+    src: Uint8ClampedArray,
+    srcW: number,
+    srcH: number,
+    dstW: number,
+    dstH: number,
+  ): Uint8ClampedArray | null {
+    if (typeof document === 'undefined') return null;
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = srcW;
+    srcCanvas.height = srcH;
+    const srcCtx = srcCanvas.getContext('2d');
+    if (!srcCtx) return null;
+    const imgData = srcCtx.createImageData(srcW, srcH);
+    imgData.data.set(src);
+    srcCtx.putImageData(imgData, 0, 0);
+
+    const dstCanvas = document.createElement('canvas');
+    dstCanvas.width = dstW;
+    dstCanvas.height = dstH;
+    const dstCtx = dstCanvas.getContext('2d', { willReadFrequently: true });
+    if (!dstCtx) return null;
+    dstCtx.imageSmoothingEnabled = true;
+    dstCtx.imageSmoothingQuality = 'high';
+    dstCtx.drawImage(srcCanvas, 0, 0, srcW, srcH, 0, 0, dstW, dstH);
+
+    try {
+      const imgData = dstCtx.getImageData(0, 0, dstW, dstH);
+      return imgData.data;
+    } catch {
+      return null;
+    }
+  }
+
+  // Bilinear resize: src RGBA → dst RGBA (JS fallback when canvas unavailable)
   private resizeBilinear(
     src: Uint8ClampedArray,
     srcW: number,
@@ -358,6 +394,19 @@ export class PaddleOcrProvider implements OCRProvider {
     return dst;
   }
 
+  // Resize RGBA: native drawImage (high-quality) when canvas exists, else JS bilinear
+  private resize(
+    src: Uint8ClampedArray,
+    srcW: number,
+    srcH: number,
+    dstW: number,
+    dstH: number,
+  ): Uint8ClampedArray {
+    const canvasResult = this.fastResizeCanvas(src, srcW, srcH, dstW, dstH);
+    if (canvasResult) return canvasResult;
+    return this.resizeBilinear(src, srcW, srcH, dstW, dstH);
+  }
+
   // ========================================================================
   // DBNet detection (det.onnx)
   // ========================================================================
@@ -379,7 +428,7 @@ export class PaddleOcrProvider implements OCRProvider {
     if (resizedH < 32) resizedH = 32;
 
     // Resize image
-    const resized = this.resizeBilinear(data, srcW, srcH, resizedW, resizedH);
+    const resized = this.resize(data, srcW, srcH, resizedW, resizedH);
 
     // Normalize: (pixel/255 - mean) / std, NCHW float32 (ImageNet stats)
     const mean = [0.485, 0.456, 0.406];
@@ -458,8 +507,8 @@ export class PaddleOcrProvider implements OCRProvider {
           const boxH = maxY - minY + 1;
           if (boxW * boxH < DET_BOX_MIN_AREA) continue;
 
-          // Expand slightly (+8% height, +4% width)
-          const expandY = Math.max(1, Math.round(boxH * 0.08));
+          // Expand slightly (+12% height, +4% width) to protect Arabic dots/diacritics
+          const expandY = Math.max(2, Math.round(boxH * 0.12));
           const expandX = Math.max(1, Math.round(boxW * 0.04));
           const expMinY = Math.max(0, minY - expandY);
           const expMaxY = Math.min(resizedH - 1, maxY + expandY);
@@ -527,7 +576,7 @@ export class PaddleOcrProvider implements OCRProvider {
     // Resize to height = 48, preserve aspect ratio (dstW already computed dynamically)
     const scale = h / srcH;
     const resizedDstW = Math.min(w, Math.max(1, Math.round(srcW * scale)));
-    const resized = this.resizeBilinear(data, srcW, srcH, resizedDstW, h);
+    const resized = this.resize(data, srcW, srcH, resizedDstW, h);
 
     // Convert to grayscale, normalize (px/255 - 0.5) / 0.5, replicate to 3 channels
     let idx = 0;
