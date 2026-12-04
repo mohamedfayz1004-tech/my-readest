@@ -31,7 +31,7 @@ describe('buildOnlineOcrPrompt', () => {
     expect(prompt).not.toContain('flowchart');
     expect(prompt).not.toContain('labeled diagram');
     expect(prompt).toContain('STRICT RULES');
-    expect(prompt).toContain('Transcribe the page text now:');
+    expect(prompt).toContain('Return the JSON object now:');
   });
 
   it('includes Arabic language label for Arabic pages', () => {

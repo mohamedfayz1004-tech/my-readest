@@ -4,28 +4,30 @@
 //   - With tables & diagrams: additionally narrates tables, mind maps,
 //     flowcharts, and labeled diagrams as clean spoken prose.
 //
-// Output is always TTS-ready: plain paragraphs, zero Markdown,
-// zero code fences, zero meta-commentary.
+// Output is a strict JSON object:
+//   { "blocks": [ { "text": "...", "box": [ymin, xmin, ymax, xmax] } ] }
+// Box values are integers 0-1000 normalized to page height/width:
+//   [ymin, xmin, ymax, xmax] where 0 = top/left edge, 1000 = bottom/right edge.
 
 const BASE_INSTRUCTIONS = `You are a high-accuracy OCR engine. Transcribe ALL visible body text from this page image exactly as it appears, preserving natural reading order (right-to-left for Arabic, left-to-right for English).
 
 STRICT RULES:
-1. Output ONLY the plain text content — no markdown, no code blocks, no commentary, no labels.
-2. Preserve paragraphs with blank lines between them.
-3. Skip headers, footers, page numbers, and decorative borders.
+1. Output ONLY a strict JSON object — no markdown, no code fences, no commentary, no labels.
+2. The JSON must be exactly: { "blocks": [ { "text": "...", "box": [ymin, xmin, ymax, xmax] } ] }
+3. Each block is one text line. box values are integers 0-1000: [ymin, xmin, ymax, xmax] normalized to page height/width.
 4. Preserve word spacing exactly — do not merge or split words.
-5. For Arabic: maintain RTL logical reading order, do not reverse characters.
-6. For English: maintain LTR reading order.
-7. Do not translate, summarize, or interpret — only transcribe verbatim.`;
+5. Skip headers, footers, page numbers, and decorative borders.
+6. For Arabic: maintain RTL logical reading order, do not reverse characters.
+7. For English: maintain LTR reading order.
+8. Do not translate, summarize, or interpret — only transcribe verbatim.`;
 
 const TABLE_DIAGRAM_NARRATION = `
 
 TABLES & DIAGRAMS (TTS-READY NARRATION):
-When you encounter a table, convert it into clear spoken sentences: read the column headers first, then narrate each row by linking each cell value to its header (for example: "Column A: value, Column B: value"). Do not use pipe characters, Markdown table syntax, or raw cell grids.
-
-When you encounter a mind map, flowchart, or labeled diagram, describe the central topic, branches, sub-branches, arrows, and labeled steps as structured natural spoken paragraphs following the logical hierarchy or flow. Never output Markdown, code fences, arrows (->), bullet lists with dashes or asterisks, or heading markers (#). Use plain sentences only.
-
-TTS-READY OUTPUT RULE: The final output must be clean plain text paragraphs suitable for text-to-speech. Zero Markdown syntax (|, #, *, -), zero code fences, and zero meta-commentary such as "Here is the transcription".`;
+When you encounter a table, convert it into clear spoken sentences as separate blocks: read column headers first, then narrate each row linking each cell value to its header.
+When you encounter a mind map, flowchart, or labeled diagram, describe the central topic, branches, arrows, and labeled steps as structured natural spoken blocks following the logical hierarchy or flow.
+Each block must have its own box [ymin, xmin, ymax, xmax].
+TTS-READY OUTPUT RULE: Zero Markdown syntax (|, #, *, -), zero code fences, and zero meta-commentary such as "Here is the transcription".`;
 
 export type OnlineOcrPromptConfig = {
   languages: string[];
@@ -41,7 +43,7 @@ export const buildOnlineOcrPrompt = (config: OnlineOcrPromptConfig): string => {
     parts.push(TABLE_DIAGRAM_NARRATION);
   }
 
-  parts.push(`\nAll output must be in ${langLabel}, matching the language of the page content.\nTranscribe the page text now:`);
+  parts.push(`\nAll output must be in ${langLabel}, matching the language of the page content.\nReturn the JSON object now:`);
 
   return parts.join('\n');
 };
