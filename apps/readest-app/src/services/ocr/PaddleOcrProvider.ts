@@ -118,8 +118,14 @@ export class PaddleOcrProvider implements OCRProvider {
     // NMS: deduplicate overlapping boxes (same line recognized twice)
     boxes = this.nmsBoxes(boxes);
 
-    // Sort boxes top-to-bottom
-    boxes.sort((a, b) => a.y0 - b.y0);
+    // Sort boxes top-to-bottom; same-row boxes sort right-to-left for Arabic
+    boxes.sort((a, b) => {
+      const sameRow = Math.abs(a.y0 - b.y0) < Math.min(a.y1 - a.y0, b.y1 - b.y0) * 0.5;
+      if (sameRow) {
+        return useArabic ? b.x0 - a.x0 : a.x0 - b.x0;
+      }
+      return a.y0 - b.y0;
+    });
 
     onProgress?.({ id: 'paddleocr', status: 'recognizing text', progress: 40 });
 
