@@ -167,7 +167,10 @@ export class PaddleOcrProvider implements OCRProvider {
       // When lang is Arabic, drop pure-Latin gibberish lines (0 Arabic chars, 0 digits)
       if (useArabic && !/[\u0600-\u06FF]/.test(lineText) && !/\d/.test(lineText)) continue;
 
-      // PP-OCRv3 Arabic outputs visual LTR word order; reverse to logical RTL
+      // PP-OCRv3 Arabic outputs characters in visual RTL order (rightmost char
+      // first) and words in reverse visual order (rightmost word first).
+      // reverseArabicLine fixes character order within each word; word-array
+      // reversal happens after splitLineIntoWords (see below).
       if (/[\u0600-\u06FF]/.test(lineText)) {
         lineText = this.reverseArabicLine(lineText);
       }
@@ -175,19 +178,25 @@ export class PaddleOcrProvider implements OCRProvider {
       if (!lineText.trim()) continue;
 
       // Split line into words with proportional bboxes
-      const wordsInLine = this.splitLineIntoWords(lineText, box, lineIndex);
+      let wordsInLine = this.splitLineIntoWords(lineText, box, lineIndex);
+
+      // Reverse word array for Arabic so lines read left-to-right visually
+      // (e.g. "لان الكتب للعالم كلالات للعامل" instead of
+      // "للعامل كلالات للعالم الكتب لان")
+      if (useArabic) wordsInLine.reverse();
+
       allWords.push(...wordsInLine);
       lineIndex++;
     }
 
     onProgress?.({ id: 'paddleocr', status: 'recognizing text', progress: 80 });
 
-    // ---- Step 3: Sort words top-to-bottom + RTL/LTR within line ----
     const dir: OCRDirection = useArabic ? 'rtl' : 'ltr';
+    // ---- Step 3: Sort words top-to-bottom + left-to-right within line ----
     allWords.sort((a, b) => {
       const dy = a.bbox.y0 - b.bbox.y0;
       if (Math.abs(dy) > 10) return dy;
-      return dir === 'rtl' ? b.bbox.x0 - a.bbox.x0 : a.bbox.x0 - b.bbox.x0;
+      return a.bbox.x0 - b.bbox.x0;
     });
 
     // ---- Step 4: Group into paragraphs by vertical gap ----
