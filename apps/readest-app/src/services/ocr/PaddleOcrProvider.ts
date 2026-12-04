@@ -906,9 +906,9 @@ export class PaddleOcrProvider implements OCRProvider {
     return { text: result, confidence };
   }
 
-  // Reverse the entire Arabic line character-by-character, keeping embedded
-  // LTR Latin/digit tokens un-reversed. Splits into Arabic / non-Arabic runs,
-  // reverses run order, reverses chars within Arabic runs only.
+  // Reverse chars within each Arabic run, preserving run order and keeping
+  // embedded LTR Latin/digit tokens un-reversed. Splits into Arabic /
+  // non-Arabic runs, reverses chars within Arabic runs only.
   private reverseArabicLine(line: string): string {
     const runs: { arabic: boolean; text: string }[] = [];
     let i = 0;
@@ -922,7 +922,7 @@ export class PaddleOcrProvider implements OCRProvider {
       i = j;
     }
     const out: string[] = [];
-    for (let r = runs.length - 1; r >= 0; r--) {
+    for (let r = 0; r < runs.length; r++) {
       const run = runs[r]!;
       out.push(run.arabic ? run.text.split('').reverse().join('') : run.text);
     }
