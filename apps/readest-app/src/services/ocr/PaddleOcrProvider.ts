@@ -748,29 +748,12 @@ export class PaddleOcrProvider implements OCRProvider {
     return { text: result, confidence };
   }
 
-  // Reverse a visually-ordered Arabic line into logical RTL order.
+  // Reverse word order on Arabic lines; keep character order within words intact.
   // PP-OCRv3 Arabic outputs words in visual LTR order (left-to-right on the
-  // page), so reverse word order AND character order within each Arabic run
-  // to obtain proper logical RTL reading order.
+  // page); reversing word order yields proper logical RTL reading order.
   private reverseArabicLine(line: string): string {
-    const runs: { arabic: boolean; text: string }[] = [];
-    let i = 0;
-    while (i < line.length) {
-      const isArabic = /[\u0600-\u06FF]/.test(line[i]!);
-      let j = i;
-      while (j < line.length && /[\u0600-\u06FF]/.test(line[j]!) === isArabic) {
-        j++;
-      }
-      runs.push({ arabic: isArabic, text: line.slice(i, j) });
-      i = j;
-    }
-    // Reverse run order; reverse chars within Arabic runs only
-    const out: string[] = [];
-    for (let r = runs.length - 1; r >= 0; r--) {
-      const run = runs[r]!;
-      out.push(run.arabic ? run.text.split('').reverse().join('') : run.text);
-    }
-    return out.join('');
+    const words = line.split(/\s+/).filter((w) => w.length > 0);
+    return words.reverse().join(' ');
   }
 
   // ========================================================================

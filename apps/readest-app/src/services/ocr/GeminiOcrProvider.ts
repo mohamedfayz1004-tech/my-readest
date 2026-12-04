@@ -8,7 +8,7 @@ import type { OCRLanguage, OCRDirection, OCRPageInput, OCRPageResult, OCRProgres
 import { buildOnlineOcrPrompt } from './onlineOcrPrompt';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
-const GEMINI_MODEL = 'gemini-3.8-flash';
+const GEMINI_MODEL = 'gemini-2.5-flash';
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 const REQUEST_TIMEOUT_MS = 15_000;
 
