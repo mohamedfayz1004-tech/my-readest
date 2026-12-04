@@ -451,7 +451,7 @@ const FoliateViewer: React.FC<{
     };
 
     const preload = (sectionIndex: number) => {
-      for (let page = sectionIndex + 2; page <= sectionIndex + 4; page++) {
+      for (let page = sectionIndex + 1; page <= sectionIndex + 3; page++) {
         queue.add({
           id: `preload-${page}`,
           priority: 1,
@@ -527,10 +527,7 @@ const FoliateViewer: React.FC<{
           undefined) as
           | 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract' | undefined;
         setOcrStatus({ text: 'Ready', error: false, progress: 100, engine: cachedEngine });
-        ocrReadyTimer.current = setTimeout(
-          () => setOcrStatus((s) => (s?.text === 'Ready' ? null : s)),
-          1200,
-        );
+        setOcrExpanded(false);
         const page = (await book.getPDFPage!(sectionIndex)) as {
           getViewport: (p: {
             scale: number;
@@ -564,10 +561,7 @@ const FoliateViewer: React.FC<{
                 fallbackReason: result?.fallbackReason,
               });
               if (result?.ok) {
-                ocrReadyTimer.current = setTimeout(
-                  () => setOcrStatus((s) => (s?.text === 'Ready' ? null : s)),
-                  1200,
-                );
+                setOcrExpanded(false);
               }
               resolve(!!result?.ok);
             } catch (error) {

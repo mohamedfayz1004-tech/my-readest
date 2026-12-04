@@ -1,2 +1,0 @@
-# English dictionary placeholder for PaddleOCR recognition
-# Real dictionary must be placed here for offline English OCR to function.

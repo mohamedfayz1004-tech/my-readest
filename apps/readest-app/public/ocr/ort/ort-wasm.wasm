@@ -1,3 +1,0 @@
-// Placeholder for onnxruntime-web WASM files
-// Real WASM files must be placed here (from onnxruntime-web package).
-// Provider falls back to TesseractJsProvider if ONNX init fails.

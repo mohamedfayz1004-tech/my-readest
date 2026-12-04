@@ -4,7 +4,11 @@
 //   1. IndexedDB Cache — instant hit if page already cached
 //   2. Gemini Vision (online, 429 cooldown → fall through)
 //   3. OpenRouter Vision (online, 429 cooldown → fall through)
-//   4. PaddleOCR ONNX (offline) → Tesseract safety net
+//   4. Tesseract safety net (offline)
+//
+// PaddleOCR ONNX is intentionally excluded: no real model files (>500 KB)
+// ship with the app, so including it would only waste time and log fake
+// errors on Android WebView.
 //
 // Every successful result is permanently cached in IndexedDB with engine
 // quality metadata. Higher-accuracy online results are never overwritten
@@ -13,7 +17,6 @@
 import { OCRCache } from './indexedDBCache';
 import { GeminiOcrProvider } from './GeminiOcrProvider';
 import { OpenRouterOcrProvider } from './OpenRouterOcrProvider';
-import { PaddleOcrProvider } from './PaddleOcrProvider';
 import { TesseractJsProvider } from './TesseractJsProvider';
 import type { OCRLanguage, OCRPageInput, OCRPageResult, OCRProgress, OCRProvider } from './types';
 
@@ -83,19 +86,10 @@ export class HybridOcrService implements OCRProvider {
       });
     }
 
-    // Tier 4: PaddleOCR (offline)
-    if (this.config.mode === 'auto' || this.config.mode === 'offline-paddle') {
-      this.providers.push({
-        name: 'PaddleOCR',
-        provider: new PaddleOcrProvider(),
-        enabled: true,
-      });
-    }
-
-    // Safety net: Tesseract — always present in auto and offline-paddle modes,
+    // Safety net: Tesseract — always present in auto mode,
     // and the only tier in offline-tesseract mode, so Auto never returns empty
-    // if PaddleOCR fails to initialize on Android WebView.
-    if (this.config.mode === 'auto' || this.config.mode === 'offline-paddle' || this.config.mode === 'offline-tesseract') {
+    // if OpenRouter/Gemini fail on Android WebView.
+    if (this.config.mode === 'auto' || this.config.mode === 'offline-tesseract') {
       if (!this.tesseract) this.tesseract = new TesseractJsProvider();
       this.providers.push({
         name: 'Tesseract',

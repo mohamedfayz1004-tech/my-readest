@@ -3,11 +3,13 @@
 import React, { useCallback, useState } from 'react';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
+import { useEnv } from '@/context/EnvContext';
+import type { SystemSettings } from '@/types/settings';
 
 type OcrMode = 'auto' | 'offline-paddle' | 'offline-tesseract';
 
 const MODE_LABELS: Record<OcrMode, string> = {
-  auto: 'Auto (Gemini → OpenRouter → PaddleOCR)',
+  auto: 'Auto (Gemini → OpenRouter → Tesseract)',
   'offline-paddle': 'Offline Only (PaddleOCR)',
   'offline-tesseract': 'Offline Legacy (Tesseract)',
 };
@@ -19,10 +21,15 @@ interface OCRPanelProps {
 
 export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegisterReset: _onRegisterReset }) => {
   const _ = useTranslation();
-  const { settings, setSettings } = useSettingsStore();
+  const { settings, setSettings, saveSettings } = useSettingsStore();
+  const { envConfig } = useEnv();
 
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [showOpenRouterKey, setShowOpenRouterKey] = useState(false);
+  const [geminiTestStatus, setGeminiTestStatus] = useState<'idle' | 'ok' | 'fail' | null>(null);
+  const [geminiTestMessage, setGeminiTestMessage] = useState<string>('');
+  const [openRouterTestStatus, setOpenRouterTestStatus] = useState<'idle' | 'ok' | 'fail' | null>(null);
+  const [openRouterTestMessage, setOpenRouterTestMessage] = useState<string>('');
 
   const ocrMode = settings.ocrMode ?? 'auto';
   const geminiKey = settings.ocrGeminiApiKey ?? '';
@@ -30,43 +37,114 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
   const openRouterModel = settings.ocrOpenRouterModel ?? 'google/gemma-3-27b-it:free';
   const readTablesDiagrams = settings.ocrReadTablesDiagrams ?? true;
 
-  const handleModeChange = useCallback(
-    (value: string) => {
-      setSettings({
-        ...settings,
-        ocrMode: value as OcrMode,
-      });
+  const persist = useCallback(
+    async (updated: SystemSettings) => {
+      setSettings(updated);
+      await saveSettings(envConfig, updated);
     },
-    [settings, setSettings],
+    [setSettings, saveSettings, envConfig],
+  );
+
+  const handleModeChange = useCallback(
+    async (value: string) => {
+      const updated = { ...settings, ocrMode: value as OcrMode };
+      await persist(updated);
+    },
+    [settings, persist],
   );
 
   const handleReadTablesDiagramsChange = useCallback(
-    (checked: boolean) => {
-      setSettings({ ...settings, ocrReadTablesDiagrams: checked });
+    async (checked: boolean) => {
+      const updated = { ...settings, ocrReadTablesDiagrams: checked };
+      await persist(updated);
     },
-    [settings, setSettings],
+    [settings, persist],
   );
 
   const handleGeminiKeyChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      setSettings({ ...settings, ocrGeminiApiKey: e.target.value });
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const updated = { ...settings, ocrGeminiApiKey: e.target.value };
+      await persist(updated);
     },
-    [settings, setSettings],
+    [settings, persist],
   );
 
   const handleOpenRouterKeyChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      setSettings({ ...settings, ocrOpenRouterApiKey: e.target.value });
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const updated = { ...settings, ocrOpenRouterApiKey: e.target.value };
+      await persist(updated);
     },
-    [settings, setSettings],
+    [settings, persist],
   );
 
   const handleOpenRouterModelChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      setSettings({ ...settings, ocrOpenRouterModel: e.target.value });
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const updated = { ...settings, ocrOpenRouterModel: e.target.value };
+      await persist(updated);
     },
-    [settings, setSettings],
+    [settings, persist],
   );
+
+  const testGeminiKey = useCallback(async () => {
+    setGeminiTestStatus('idle');
+    setGeminiTestMessage('');
+    try {
+      const response = await fetch(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=' +
+          encodeURIComponent(geminiKey),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: 'Reply OK' }] }],
+            generationConfig: { temperature: 0, maxOutputTokens: 16 },
+          }),
+          signal: AbortSignal.timeout(10000),
+        },
+      );
+      if (response.ok) {
+        setGeminiTestStatus('ok');
+        setGeminiTestMessage('✓ Connected');
+      } else {
+        setGeminiTestStatus('fail');
+        setGeminiTestMessage(`✗ ${response.status} ${response.statusText}`);
+      }
+    } catch (error) {
+      setGeminiTestStatus('fail');
+      setGeminiTestMessage(error instanceof Error ? error.message : String(error));
+    }
+  }, [geminiKey]);
+
+  const testOpenRouterKey = useCallback(async () => {
+    setOpenRouterTestStatus('idle');
+    setOpenRouterTestMessage('');
+    try {
+      const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${encodeURIComponent(openRouterKey)}`,
+        },
+        body: JSON.stringify({
+          model: openRouterModel,
+          messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply OK' }] }],
+          temperature: 0,
+          max_tokens: 16,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (response.ok) {
+        setOpenRouterTestStatus('ok');
+        setOpenRouterTestMessage('✓ Connected');
+      } else {
+        setOpenRouterTestStatus('fail');
+        setOpenRouterTestMessage(`✗ ${response.status} ${response.statusText}`);
+      }
+    } catch (error) {
+      setOpenRouterTestStatus('fail');
+      setOpenRouterTestMessage(error instanceof Error ? error.message : String(error));
+    }
+  }, [openRouterKey, openRouterModel]);
 
   return (
     <div className='space-y-4'>
@@ -79,7 +157,7 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
         </div>
         <select
           value={ocrMode}
-          onChange={(e) => handleModeChange(e.target.value)}
+          onChange={(e) => void handleModeChange(e.target.value)}
           className='select select-bordered w-full bg-base-100 text-base-content'
         >
           {Object.entries(MODE_LABELS).map(([key, label]) => (
@@ -104,11 +182,25 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
               >
                 {showGeminiKey ? '🙈' : '👁️'}
               </button>
+              <button
+                type='button'
+                onClick={() => void testGeminiKey()}
+                disabled={!geminiKey || geminiTestStatus === 'idle' && false}
+                className={`btn btn-xs ${geminiTestStatus === 'ok' ? 'btn-success' : geminiTestStatus === 'fail' ? 'btn-error' : 'btn-ghost'}`}
+                aria-label={_('Test Gemini key')}
+              >
+                {geminiTestStatus === 'idle' ? 'Test' : geminiTestStatus === 'ok' ? '✓' : '✗'}
+              </button>
             </div>
+            {geminiTestMessage && (
+              <span className={`text-xs font-medium ${geminiTestStatus === 'ok' ? 'text-success' : 'text-error'}`}>
+                {geminiTestMessage}
+              </span>
+            )}
             <input
               type={showGeminiKey ? 'text' : 'password'}
               value={geminiKey}
-              onChange={handleGeminiKeyChange}
+              onChange={(e) => void handleGeminiKeyChange(e)}
               placeholder={_('sk-or-...')}
               className='input input-bordered w-full bg-base-100 text-base-content'
               autoComplete='off'
@@ -130,11 +222,24 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
               >
                 {showOpenRouterKey ? '🙈' : '👁️'}
               </button>
+              <button
+                type='button'
+                onClick={() => void testOpenRouterKey()}
+                className={`btn btn-xs ${openRouterTestStatus === 'ok' ? 'btn-success' : openRouterTestStatus === 'fail' ? 'btn-error' : 'btn-ghost'}`}
+                aria-label={_('Test OpenRouter key')}
+              >
+                {openRouterTestStatus === 'idle' ? 'Test' : openRouterTestStatus === 'ok' ? '✓' : '✗'}
+              </button>
             </div>
+            {openRouterTestMessage && (
+              <span className={`text-xs font-medium ${openRouterTestStatus === 'ok' ? 'text-success' : 'text-error'}`}>
+                {openRouterTestMessage}
+              </span>
+            )}
             <input
               type={showOpenRouterKey ? 'text' : 'password'}
               value={openRouterKey}
-              onChange={handleOpenRouterKeyChange}
+              onChange={(e) => void handleOpenRouterKeyChange(e)}
               placeholder={_('sk-or-...')}
               className='input input-bordered w-full bg-base-100 text-base-content'
               autoComplete='off'
@@ -150,7 +255,7 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
             <input
               type='text'
               value={openRouterModel}
-              onChange={handleOpenRouterModelChange}
+              onChange={(e) => void handleOpenRouterModelChange(e)}
               placeholder='google/gemma-3-27b-it:free'
               className='input input-bordered w-full bg-base-100 text-base-content'
             />
@@ -169,7 +274,7 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
             </div>
             <button
               type='button'
-              onClick={() => handleReadTablesDiagramsChange(!readTablesDiagrams)}
+              onClick={() => void handleReadTablesDiagramsChange(!readTablesDiagrams)}
               className={`toggle toggle-${readTablesDiagrams ? 'primary' : 'ghost'} text-base-content`}
               role='switch'
               aria-checked={readTablesDiagrams}
@@ -184,7 +289,7 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
       {/* Engine badge info */}
       <div className='p-4 border border-base-300 rounded-lg bg-base-200/50 text-sm text-base-content/70'>
         <p>{_('Engine badge shown on OCR pill: Cached / Gemini / OpenRouter / PaddleOCR / Tesseract')}</p>
-        <p className='mt-2'>{_('Auto mode: tries IndexedDB cache → Gemini → OpenRouter → PaddleOCR → Tesseract safety net')}</p>
+        <p className='mt-2'>{_('Auto mode: tries IndexedDB cache → Gemini → OpenRouter → Tesseract safety net')}</p>
       </div>
     </div>
   );

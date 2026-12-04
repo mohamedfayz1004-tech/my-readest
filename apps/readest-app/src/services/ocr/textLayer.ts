@@ -111,12 +111,24 @@ const makePara = (
   entries: Entries,
   lang: 'ar' | 'en',
   paraIdx: number,
+  displayViewport: ViewportLike,
 ): HTMLParagraphElement => {
   const para = doc.createElement('p');
   para.className = 'ocr-paragraph';
   para.dataset['ocrPara'] = String(paraIdx);
   para.dir = lang === 'ar' ? 'rtl' : 'ltr';
   para.lang = lang;
+
+  // Always invisible over the scanned page image — text is for TTS/highlight only.
+  para.style.position = 'absolute';
+  para.style.color = 'transparent';
+  para.style.webkitTextFillColor = 'transparent';
+  para.style.margin = '0';
+  para.style.padding = '0';
+  para.style.userSelect = 'text';
+  para.style.pointerEvents = 'auto';
+  para.style.overflow = 'hidden';
+  para.style.lineHeight = '1.2';
 
   const textParts: string[] = [];
   const allBoxes: OCRBBox[] = [];
@@ -130,6 +142,16 @@ const makePara = (
   para.textContent = textParts.join('');
 
   if (allBoxes.length) {
+    const minX0 = Math.min(...allBoxes.map((b) => b.x0));
+    const minY0 = Math.min(...allBoxes.map((b) => b.y0));
+    const maxX1 = Math.max(...allBoxes.map((b) => b.x1));
+    const maxY1 = Math.max(...allBoxes.map((b) => b.y1));
+
+    para.style.left = `${Math.round(minX0)}px`;
+    para.style.top = `${Math.round(minY0)}px`;
+    para.style.width = `${Math.round(maxX1 - minX0)}px`;
+    para.style.height = `${Math.round(maxY1 - minY0)}px`;
+
     para.dataset['ocrBoxes'] = JSON.stringify(
       allBoxes.map((b) => ({
         x0: Math.round(b.x0),
@@ -138,7 +160,20 @@ const makePara = (
         y1: Math.round(b.y1),
       })),
     );
+  } else {
+    // Online provider returned paragraphs without real word boxes:
+    // distribute cleanly across the page body area (8%–92% height) so no
+    // floating text is ever visible on screen.
+    const bodyTop = displayViewport.height * 0.08;
+    const bodyHeight = displayViewport.height * 0.84;
+    const bandHeight = bodyHeight / Math.max(entries.length, 1);
+    const bandIndex = paraIdx % Math.max(entries.length, 1);
+    para.style.left = `8%`;
+    para.style.top = `${Math.round(bodyTop + bandIndex * bandHeight)}px`;
+    para.style.width = '84%';
+    para.style.height = `${Math.round(bandHeight)}px`;
   }
+
   return para;
 };
 
@@ -248,7 +283,7 @@ export const buildOCRFragment = (
     if (!textParts.length) continue; // skip entirely marginalia paragraphs
     textParts.pop(); // drop trailing space
 
-    const para = makePara(doc, paraEntries as Entries, lang, paraCounter);
+    const para = makePara(doc, paraEntries as Entries, lang, paraCounter, displayViewport);
     para.textContent = textParts.join('');
     if (allBoxes.length) {
       para.dataset['ocrBoxes'] = JSON.stringify(
