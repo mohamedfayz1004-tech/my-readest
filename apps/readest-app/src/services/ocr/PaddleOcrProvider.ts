@@ -2,9 +2,15 @@
 //
 // Uses onnxruntime-web with bundled DBNet detection + CRNN/SVTR recognition
 // models for Arabic and English. Fully offline; no network required.
+//
+// Pipeline:
+//   1. DBNet detection (det.onnx): probability map → connected components → line boxes
+//   2. Per-line recognition (rec_ar.onnx / rec_en.onnx): crop → resize H=48 → CTC greedy decode
+//   3. Word extraction with proportional bboxes per line
+//   4. Arabic RTL line reversal for proper logical reading order
 
 // @ts-ignore - onnxruntime-web types may not be installed; dynamic import handles runtime
-import type { OCRDirection, OCRPageInput, OCRPageResult, OCRProgress, OCRProvider, OCRScript } from './types';
+import type { OCRDirection, OCRPageInput, OCRPageResult, OCRProgress, OCRProvider, OCRScript, OCRWord } from './types';
 
 const DET_MODEL = '/ocr/paddle/det.onnx';
 const REC_AR_MODEL = '/ocr/paddle/rec_ar.onnx';
@@ -12,10 +18,32 @@ const REC_EN_MODEL = '/ocr/paddle/rec_en.onnx';
 const AR_DICT = '/ocr/paddle/arabic_dict.txt';
 const EN_DICT = '/ocr/paddle/en_dict.txt';
 
+// Rec model requires height = 48 (verified: rec_ar.onnx and rec_en.onnx both accept [1,3,48,W])
 const REC_INPUT_HEIGHT = 48;
+// Max width for rec input (verified: rec_ar.onnx [1,3,48,320] → [1,40,163], rec_en.onnx [1,3,48,320] → [1,40,438])
 const REC_INPUT_WIDTH = 320;
+// DBNet max edge: longest side ≤ 960, dimensions rounded to multiple of 32
+const DET_MAX_EDGE = 960;
+const DET_THRESH = 0.3;
+const DET_BOX_MIN_AREA = 100;
 
 type OrtSession = any;
+
+interface LineBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  score: number;
+}
+
+interface RecWord {
+  text: string;
+  bbox: { x0: number; y0: number; x1: number; y1: number };
+  confidence: number;
+  lineIndex: number;
+  paragraphIndex: number;
+}
 
 export interface PaddleOcrConfig {
   maxEdge?: number;
@@ -27,6 +55,7 @@ export class PaddleOcrProvider implements OCRProvider {
   private recEnSession: OrtSession | null = null;
   private arDict: string[] = [];
   private enDict: string[] = [];
+  private ort: OrtSession | null = null;
   private initPromise: Promise<void> | null = null;
 
   constructor(_config: PaddleOcrConfig = {}) {
@@ -39,74 +68,134 @@ export class PaddleOcrProvider implements OCRProvider {
     if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
 
     await this.init();
-    if (!this.detSession || !this.recArSession || !this.recEnSession) {
+    if (!this.detSession || !this.recArSession || !this.recEnSession || !this.ort) {
       throw new Error('PaddleOCR: ONNX sessions not initialized');
     }
 
     onProgress?.({ id: 'paddleocr', status: 'recognizing text', progress: 10 });
 
     const languages = input.languages ?? ['eng'];
-    const scripts = languages.includes('ara') ? ['arabic'] : ['latin'];
+    const useArabic = languages.includes('ara');
 
     const canvas = input.image as HTMLCanvasElement;
+    const origWidth = input.width;
+    const origHeight = input.height;
 
-    // Run detection (simplified: full-page box when DBNet output parsing not yet implemented)
-    const boxes = [{ x0: 0, y0: 0, x1: input.width, y1: input.height }];
+    // Get pixel data from canvas
+    const pixelData = this.getCanvasPixelData(canvas);
 
-    onProgress?.({ id: 'paddleocr', status: 'recognizing text', progress: 60 });
+    // ---- Step 1: DBNet detection ----
+    onProgress?.({ id: 'paddleocr', status: 'detecting lines', progress: 20 });
+    let boxes: LineBox[] = await this.runDetectionAsync(pixelData, origWidth, origHeight);
 
-    // Run recognition per box
-    const dir: OCRDirection = scripts.includes('arabic') ? 'rtl' : 'ltr';
-    const recSession = scripts.includes('arabic') ? this.recArSession! : this.recEnSession!;
-    const dict = scripts.includes('arabic') ? this.arDict : this.enDict;
-
-    const words: Array<{
-      text: string;
-      bbox: { x0: number; y0: number; x1: number; y1: number };
-      confidence: number;
-    }> = [];
-
-    for (let i = 0; i < boxes.length; i++) {
-      if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
-      const box = boxes[i]!;
-      const recInput = this.preprocessRec(canvas, box);
-      const inputNames = recSession.inputNames ?? [];
-      const inputName = inputNames.length > 0 ? inputNames[0] : 'input';
-      const recOutput = await recSession.run({ [inputName]: recInput });
-      const text = this.ctcDecode(recOutput, dict);
-      if (text.trim()) {
-        words.push({ text, bbox: box, confidence: 0.95 });
-      }
+    // Fallback: full-page box if detection found nothing
+    if (boxes.length === 0) {
+      boxes = [{ x0: 0, y0: 0, x1: origWidth, y1: origHeight, score: 1.0 }];
     }
 
-    onProgress?.({ id: 'paddleocr', status: 'recognizing text', progress: 90 });
+    // Sort boxes top-to-bottom
+    boxes.sort((a, b) => a.y0 - b.y0);
 
-    // Sort top-to-bottom + RTL for Arabic / LTR for English
-    words.sort((a, b) => {
+    onProgress?.({ id: 'paddleocr', status: 'recognizing text', progress: 40 });
+
+    // ---- Step 2: Recognition per line ----
+    const recSession = useArabic ? this.recArSession! : this.recEnSession!;
+    const dict = useArabic ? this.arDict : this.enDict;
+    const inputNames = recSession.inputNames ?? [];
+    const inputName = inputNames.length > 0 ? inputNames[0]! : 'x';
+
+    const allWords: RecWord[] = [];
+    let lineIndex = 0;
+
+    for (const box of boxes) {
+      if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
+
+      // Crop line from original image
+      const crop = this.cropLine(pixelData, box);
+      if (crop.data.length === 0) continue;
+
+      // Preprocess for recognition (height = 48, preserve aspect ratio)
+      const recInput = this.preprocessRec(crop.data, crop.width, crop.height);
+      const TensorCtor = (this.ort as any).Tensor;
+      const recTensor = new TensorCtor('float32', recInput, [1, 3, REC_INPUT_HEIGHT, REC_INPUT_WIDTH]);
+
+      const recOutput = await recSession.run({ [inputName]: recTensor });
+      const outputKey = Object.keys(recOutput)[0]!;
+      const outputTensor = recOutput[outputKey];
+      const output = outputTensor as Float32Array;
+
+      // Output shape: [1, T, C] - get dims from tensor
+      const dims = (outputTensor as any).dims as number[];
+      const T = dims[1]!;
+      const C = dims[2]!;
+
+      // CTC greedy decode
+      const lineText = this.ctcDecode(output, T, C, dict);
+      if (!lineText.trim()) continue;
+
+      // Split line into words with proportional bboxes
+      const wordsInLine = this.splitLineIntoWords(lineText, box, lineIndex);
+      allWords.push(...wordsInLine);
+      lineIndex++;
+    }
+
+    onProgress?.({ id: 'paddleocr', status: 'recognizing text', progress: 80 });
+
+    // ---- Step 3: Sort words top-to-bottom + RTL/LTR within line ----
+    const dir: OCRDirection = useArabic ? 'rtl' : 'ltr';
+    allWords.sort((a, b) => {
       const dy = a.bbox.y0 - b.bbox.y0;
       if (Math.abs(dy) > 10) return dy;
       return dir === 'rtl' ? b.bbox.x0 - a.bbox.x0 : a.bbox.x0 - b.bbox.x0;
     });
 
-    const text = words.map((w) => w.text).join(' ');
-    const script: OCRScript = scripts.includes('arabic') ? 'arabic' : 'latin';
+    // ---- Step 4: Group into paragraphs by vertical gap ----
+    const paragraphs = this.groupIntoParagraphs(allWords);
 
-    const ocrWords = words.map((w, i) => ({
+    const script: OCRScript = useArabic ? 'arabic' : 'latin';
+    const fullText = allWords.map((w) => w.text).join(' ');
+
+    const ocrWords = allWords.map((w, i) => ({
       index: i,
       text: w.text,
       bbox: w.bbox,
       confidence: w.confidence,
-      paragraphIndex: 0,
-      lineIndex: 0,
+      paragraphIndex: w.paragraphIndex,
+      lineIndex: w.lineIndex,
       script,
       dir,
     }));
 
+    // Build lines and paragraphs with proper word references
+    const toOcrWord = (w: RecWord, idxInParagraph: number): OCRWord => {
+      const allIdx = allWords.indexOf(w);
+      const base = allIdx >= 0 ? ocrWords[allIdx] : { text: '', bbox: { x0: 0, y0: 0, x1: 0, y1: 0 }, confidence: 0, paragraphIndex: 0, lineIndex: 0, script, dir, index: 0 };
+      return { ...base, index: idxInParagraph } as OCRWord;
+    };
+
+    const resultLines = paragraphs.map((p, i) => ({
+      index: i,
+      text: p.text,
+      bbox: p.bbox,
+      paragraphIndex: i,
+      dir,
+      words: p.words.map((w, j) => toOcrWord(w, j)),
+    }));
+
+    const resultParagraphs = paragraphs.map((p, i) => ({
+      index: i,
+      text: p.text,
+      bbox: p.bbox,
+      script,
+      dir,
+      lines: [{ index: 0, text: p.text, bbox: p.bbox, paragraphIndex: i, dir, words: p.words.map((w, j) => toOcrWord(w, j)) }],
+    }));
+
     const result: OCRPageResult = {
-      text,
+      text: fullText,
       words: ocrWords,
-      lines: [{ index: 0, text, bbox: { x0: 0, y0: 0, x1: input.width, y1: input.height }, paragraphIndex: 0, dir, words: ocrWords }],
-      paragraphs: [{ index: 0, text, bbox: { x0: 0, y0: 0, x1: input.width, y1: input.height }, script, dir, lines: [{ index: 0, text, bbox: { x0: 0, y0: 0, x1: input.width, y1: input.height }, paragraphIndex: 0, dir, words: ocrWords }] }],
+      lines: resultLines,
+      paragraphs: resultParagraphs,
       languages,
       width: input.width,
       height: input.height,
@@ -125,8 +214,13 @@ export class PaddleOcrProvider implements OCRProvider {
     this.detSession = null;
     this.recArSession = null;
     this.recEnSession = null;
+    this.ort = null;
     this.initPromise = null;
   }
+
+  // ========================================================================
+  // Initialization
+  // ========================================================================
 
   private async init(): Promise<void> {
     if (this.initPromise) return this.initPromise;
@@ -135,9 +229,9 @@ export class PaddleOcrProvider implements OCRProvider {
         // @ts-ignore - onnxruntime-web installed at build time
         const fn = new Function('return import("onnxruntime-web")');
         const ortModule = await fn();
-        const ort = ortModule as unknown as OrtSession;
-        ort.env.wasm.wasmPaths = new URL('/ocr/ort/', window.location.origin).href;
-        ort.env.wasm.numThreads = 1;
+        this.ort = ortModule as unknown as OrtSession;
+        this.ort.env.wasm.wasmPaths = new URL('/ocr/ort/', window.location.origin).href;
+        this.ort.env.wasm.numThreads = 1;
 
         const [detBuf, recArBuf, recEnBuf, arDictText, enDictText] = await Promise.all([
           fetch(DET_MODEL).then((r) => r.arrayBuffer()),
@@ -147,9 +241,9 @@ export class PaddleOcrProvider implements OCRProvider {
           fetch(EN_DICT).then((r) => r.text()),
         ]);
 
-        this.detSession = await ort.Session.fromBuffer(detBuf);
-        this.recArSession = await ort.Session.fromBuffer(recArBuf);
-        this.recEnSession = await ort.Session.fromBuffer(recEnBuf);
+        this.detSession = await this.ort.Session.fromBuffer(detBuf);
+        this.recArSession = await this.ort.Session.fromBuffer(recArBuf);
+        this.recEnSession = await this.ort.Session.fromBuffer(recEnBuf);
         this.arDict = arDictText.split('\n').filter(Boolean);
         this.enDict = enDictText.split('\n').filter(Boolean);
       } catch (error) {
@@ -157,38 +251,237 @@ export class PaddleOcrProvider implements OCRProvider {
         this.detSession = null;
         this.recArSession = null;
         this.recEnSession = null;
+        this.ort = null;
       }
     })();
     return this.initPromise;
   }
 
-  private preprocessRec(canvas: HTMLCanvasElement, box: { x0: number; y0: number; x1: number; y1: number }): Float32Array {
+  // ========================================================================
+  // Image utilities
+  // ========================================================================
+
+  private getCanvasPixelData(canvas: HTMLCanvasElement): { data: Uint8ClampedArray; width: number; height: number } {
+    const ctx = canvas.getContext('2d')!;
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    return { data: imgData.data, width: canvas.width, height: canvas.height };
+  }
+
+  // Bilinear resize: src RGBA → dst RGBA
+  private resizeBilinear(
+    src: Uint8ClampedArray,
+    srcW: number,
+    srcH: number,
+    dstW: number,
+    dstH: number,
+  ): Uint8ClampedArray {
+    const dst = new Uint8ClampedArray(dstW * dstH * 4);
+    const sxScale = srcW / dstW;
+    const syScale = srcH / dstH;
+    for (let dy = 0; dy < dstH; dy++) {
+      const sy = (dy + 0.5) * syScale - 0.5;
+      const sy0 = Math.max(0, Math.floor(sy));
+      const sy1 = Math.min(srcH - 1, sy0 + 1);
+      const syLerp = sy - sy0;
+      for (let dx = 0; dx < dstW; dx++) {
+        const sx = (dx + 0.5) * sxScale - 0.5;
+        const sx0 = Math.max(0, Math.floor(sx));
+        const sx1 = Math.min(srcW - 1, sx0 + 1);
+        const sxLerp = sx - sx0;
+        const dstIdx = (dy * dstW + dx) * 4;
+        for (let c = 0; c < 4; c++) {
+          const topLeft = src[(sy0 * srcW + sx0) * 4 + c]!;
+          const topRight = src[(sy0 * srcW + sx1) * 4 + c]!;
+          const bottomLeft = src[(sy1 * srcW + sx0) * 4 + c]!;
+          const bottomRight = src[(sy1 * srcW + sx1) * 4 + c]!;
+          const top = topLeft * (1 - sxLerp) + topRight * sxLerp;
+          const bottom = bottomLeft * (1 - sxLerp) + bottomRight * syLerp;
+          dst[dstIdx + c] = top * (1 - syLerp) + bottom * syLerp;
+        }
+      }
+    }
+    return dst;
+  }
+
+  // ========================================================================
+  // DBNet detection (det.onnx)
+  // ========================================================================
+
+  private async runDetectionAsync(
+    pixelData: { data: Uint8ClampedArray; width: number; height: number },
+    origWidth: number,
+    origHeight: number,
+  ): Promise<LineBox[]> {
+    const { data, width: srcW, height: srcH } = pixelData;
+
+    // Compute resize: longest side ≤ DET_MAX_EDGE, dims multiple of 32
+    const scale = Math.min(DET_MAX_EDGE / Math.max(srcW, srcH), 1.0);
+    let resizedW = Math.round(srcW * scale);
+    let resizedH = Math.round(srcH * scale);
+    resizedW = Math.round(resizedW / 32) * 32;
+    resizedH = Math.round(resizedH / 32) * 32;
+    if (resizedW < 32) resizedW = 32;
+    if (resizedH < 32) resizedH = 32;
+
+    // Resize image
+    const resized = this.resizeBilinear(data, srcW, srcH, resizedW, resizedH);
+
+    // Normalize: (pixel/255 - mean) / std, NCHW float32 (ImageNet stats)
+    const mean = [0.485, 0.456, 0.406];
+    const std = [0.229, 0.224, 0.225];
+    const tensor = new Float32Array(1 * 3 * resizedH * resizedW);
+    let idx = 0;
+    for (let y = 0; y < resizedH; y++) {
+      for (let x = 0; x < resizedW; x++) {
+        const offset = (y * resizedW + x) * 4;
+        const r = resized[offset]! / 255;
+        const g = resized[offset + 1]! / 255;
+        const b = resized[offset + 2]! / 255;
+        tensor[idx] = (r - mean[0]!) / std[0]!;
+        tensor[idx + resizedH * resizedW] = (g - mean[1]!) / std[1]!;
+        tensor[idx + 2 * resizedH * resizedW] = (b - mean[2]!) / std[2]!;
+        idx++;
+      }
+    }
+
+    // Run det session
+    const inputName = this.detSession!.inputNames[0]!;
+    const TensorCtor = (this.ort as any).Tensor;
+    const detTensor = new TensorCtor('float32', tensor, [1, 3, resizedH, resizedW]);
+    const results = await this.detSession!.run({ [inputName]: detTensor });
+    const outputName = this.detSession!.outputNames[0]!;
+    const probMap = results[outputName] as Float32Array;
+    // Output shape: [1, 1, resizedH, resizedW]
+
+    // Threshold probability map
+    const binary = new Uint8Array(resizedH * resizedW);
+    for (let i = 0; i < resizedH * resizedW; i++) {
+      binary[i] = probMap[i]! > DET_THRESH ? 1 : 0;
+    }
+
+    // Connected components via BFS (4-connectivity)
+    const visited = new Uint8Array(resizedH * resizedW);
+    const boxes: LineBox[] = [];
+    const dirs = [-1, 0, 1, 0, -1];
+
+    for (let y = 0; y < resizedH; y++) {
+      for (let x = 0; x < resizedW; x++) {
+        const pos = y * resizedW + x;
+        if (binary[pos] === 1 && visited[pos] === 0) {
+          const queue: [number, number][] = [[y, x]];
+          visited[pos] = 1;
+          let minY = y, maxY = y, minX = x, maxX = x;
+          let sumProb = 0;
+          let count = 0;
+
+          while (queue.length > 0) {
+            const [cy, cx] = queue.shift()!;
+            const cpos = cy * resizedW + cx;
+            sumProb += probMap[cpos]!;
+            count++;
+            minY = Math.min(minY, cy);
+            maxY = Math.max(maxY, cy);
+            minX = Math.min(minX, cx);
+            maxX = Math.max(maxX, cx);
+
+            for (let d = 0; d < 4; d++) {
+              const ny = cy + dirs[d]!;
+              const nx = cx + dirs[d + 1]!;
+              const npos = ny * resizedW + nx;
+              if (ny >= 0 && ny < resizedH && nx >= 0 && nx < resizedW && binary[npos] === 1 && visited[npos] === 0) {
+                visited[npos] = 1;
+                queue.push([ny, nx]);
+              }
+            }
+          }
+
+          // Filter tiny noise
+          const boxW = maxX - minX + 1;
+          const boxH = maxY - minY + 1;
+          if (boxW * boxH < DET_BOX_MIN_AREA) continue;
+
+          // Expand slightly (+8% height, +4% width)
+          const expandY = Math.max(1, Math.round(boxH * 0.08));
+          const expandX = Math.max(1, Math.round(boxW * 0.04));
+          const expMinY = Math.max(0, minY - expandY);
+          const expMaxY = Math.min(resizedH - 1, maxY + expandY);
+          const expMinX = Math.max(0, minX - expandX);
+          const expMaxX = Math.min(resizedW - 1, maxX + expandX);
+
+          // Scale back to original image coordinates
+          const invScale = 1.0 / scale;
+          boxes.push({
+            x0: Math.round(expMinX * invScale),
+            y0: Math.round(expMinY * invScale),
+            x1: Math.min(origWidth, Math.round((expMaxX + 1) * invScale)),
+            y1: Math.min(origHeight, Math.round((expMaxY + 1) * invScale)),
+            score: count > 0 ? sumProb / count : 0,
+          });
+        }
+      }
+    }
+
+    return boxes;
+  }
+
+  // ========================================================================
+  // Recognition preprocessing
+  // ========================================================================
+
+  private cropLine(
+    pixelData: { data: Uint8ClampedArray; width: number; height: number },
+    box: LineBox,
+  ): { data: Uint8ClampedArray; width: number; height: number } {
+    const { data, width: srcW, height: srcH } = pixelData;
+    const x0 = Math.max(0, Math.min(box.x0, srcW - 1));
+    const y0 = Math.max(0, Math.min(box.y0, srcH - 1));
+    const x1 = Math.max(x0 + 1, Math.min(box.x1, srcW));
+    const y1 = Math.max(y0 + 1, Math.min(box.y1, srcH));
+
+    const cropW = x1 - x0;
+    const cropH = y1 - y0;
+    const crop = new Uint8ClampedArray(cropW * cropH * 4);
+
+    for (let y = 0; y < cropH; y++) {
+      for (let x = 0; x < cropW; x++) {
+        const srcOffset = ((y0 + y) * srcW + (x0 + x)) * 4;
+        const dstOffset = (y * cropW + x) * 4;
+        crop[dstOffset] = data[srcOffset]!;
+        crop[dstOffset + 1] = data[srcOffset + 1]!;
+        crop[dstOffset + 2] = data[srcOffset + 2]!;
+        crop[dstOffset + 3] = data[srcOffset + 3]!;
+      }
+    }
+
+    return { data: crop, width: cropW, height: cropH };
+  }
+
+  private preprocessRec(
+    data: Uint8ClampedArray,
+    srcW: number,
+    srcH: number,
+  ): Float32Array {
     const w = REC_INPUT_WIDTH;
     const h = REC_INPUT_HEIGHT;
     const out = new Float32Array(1 * 3 * h * w);
 
-    const cropW = Math.max(1, box.x1 - box.x0);
-    const cropH = Math.max(1, box.y1 - box.y0);
-    const tmp = document.createElement('canvas');
-    tmp.width = cropW;
-    tmp.height = cropH;
-    const tctx = tmp.getContext('2d')!;
-    tctx.drawImage(canvas, box.x0, box.y0, cropW, cropH, 0, 0, cropW, cropH);
+    // Resize to height = 48, preserve aspect ratio
+    const scale = h / srcH;
+    const dstW = Math.min(w, Math.max(1, Math.round(srcW * scale)));
+    const resized = this.resizeBilinear(data, srcW, srcH, dstW, h);
 
-    const imgData = tctx.getImageData(0, 0, cropW, cropH);
-    const data = imgData.data;
-    const scaleX = cropW / w;
-    const scaleY = cropH / h;
+    // Convert to grayscale, normalize (px/255 - 0.5) / 0.5, replicate to 3 channels
     let idx = 0;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
-        const sx = Math.floor(x * scaleX);
-        const sy = Math.floor(y * scaleY);
-        const offset = (sy * cropW + sx) * 4;
-        const r = data[offset] ?? 0;
-        const g = data[offset + 1] ?? 0;
-        const b = data[offset + 2] ?? 0;
-        const gray = (r + g + b) / 3 / 255;
+        let r = 0, g = 0, b = 0;
+        if (x < dstW) {
+          const offset = (y * dstW + x) * 4;
+          r = resized[offset]! / 255;
+          g = resized[offset + 1]! / 255;
+          b = resized[offset + 2]! / 255;
+        }
+        const gray = (r + g + b) / 3;
         const normVal = (gray - 0.5) / 0.5;
         out[idx] = normVal;
         out[idx + h * w] = normVal;
@@ -199,8 +492,120 @@ export class PaddleOcrProvider implements OCRProvider {
     return out;
   }
 
-  private ctcDecode(_output: unknown, _dict: string[]): string {
-    // Simplified: returns empty string until ONNX model output parsing is implemented
-    return '';
+  // ========================================================================
+  // CTC greedy decode
+  // ========================================================================
+
+  private ctcDecode(output: Float32Array, T: number, C: number, dict: string[]): string {
+    const blank = 0;
+    let result = '';
+    let prevIdx = -1;
+
+    for (let t = 0; t < T; t++) {
+      // Find argmax for this timestep
+      let maxIdx = 0;
+      let maxVal = -Infinity;
+      for (let c = 0; c < C; c++) {
+        const val = output[t * C + c]!;
+        if (val > maxVal) {
+          maxVal = val;
+          maxIdx = c;
+        }
+      }
+
+      // CTC rules: skip blank, skip consecutive duplicates
+      if (maxIdx === blank) {
+        prevIdx = -1;
+        continue;
+      }
+      if (maxIdx === prevIdx) continue;
+
+      // Map index to character: index 1..dict.length → dict[index-1]
+      // index 0 = blank, indices > dict.length = skip
+      if (maxIdx >= 1 && maxIdx <= dict.length) {
+        result += dict[maxIdx - 1];
+      }
+      prevIdx = maxIdx;
+    }
+
+    return result;
+  }
+
+  // ========================================================================
+  // Word extraction + paragraph grouping
+  // ========================================================================
+
+  private splitLineIntoWords(lineText: string, box: LineBox, lineIndex: number): RecWord[] {
+    const words: RecWord[] = [];
+    const parts = lineText.split(/\s+/);
+    let charOffset = 0;
+
+    for (const part of parts) {
+      if (part.length === 0) continue;
+      // Proportional bbox within the line box
+      const fracStart = charOffset / Math.max(lineText.length, 1);
+      const fracEnd = (charOffset + part.length) / Math.max(lineText.length, 1);
+      const w0 = box.x0 + Math.round((box.x1 - box.x0) * fracStart);
+      const w1 = box.x0 + Math.round((box.x1 - box.x0) * fracEnd);
+      words.push({
+        text: part,
+        bbox: { x0: w0, y0: box.y0, x1: w1, y1: box.y1 },
+        confidence: 0.9,
+        lineIndex,
+        paragraphIndex: 0, // filled later by groupIntoParagraphs
+      });
+      charOffset += part.length + 1; // +1 for the space
+    }
+
+    return words;
+  }
+
+  private groupIntoParagraphs(words: RecWord[]): Array<{
+    text: string;
+    bbox: { x0: number; y0: number; x1: number; y1: number };
+    words: RecWord[];
+  }> {
+    if (words.length === 0) return [];
+
+    const paragraphs: Array<{
+      text: string;
+      bbox: { x0: number; y0: number; x1: number; y1: number };
+      words: RecWord[];
+    }> = [];
+
+    let current: RecWord[] = [words[0]!];
+
+    for (let i = 1; i < words.length; i++) {
+      const prev = words[i - 1]!;
+      const curr = words[i]!;
+      const gap = curr.bbox.y0 - prev.bbox.y1;
+
+      // New paragraph if vertical gap > 1.5x average line height
+      const lineHeight = prev.bbox.y1 - prev.bbox.y0;
+      if (gap > lineHeight * 1.5) {
+        paragraphs.push(this.makeParagraph(current));
+        current = [curr];
+      } else {
+        current.push(curr);
+      }
+    }
+    paragraphs.push(this.makeParagraph(current));
+    return paragraphs;
+  }
+
+  private makeParagraph(words: RecWord[]): {
+    text: string;
+    bbox: { x0: number; y0: number; x1: number; y1: number };
+    words: RecWord[];
+  } {
+    const text = words.map((w) => w.text).join(' ');
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const w of words) {
+      x0 = Math.min(x0, w.bbox.x0);
+      y0 = Math.min(y0, w.bbox.y0);
+      x1 = Math.max(x1, w.bbox.x1);
+      y1 = Math.max(y1, w.bbox.y1);
+    }
+    return { text, bbox: { x0, y0, x1, y1 }, words };
   }
 }
