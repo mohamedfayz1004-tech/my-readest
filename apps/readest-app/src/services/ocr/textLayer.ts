@@ -1,18 +1,15 @@
-// Injects OCR word spans into the existing pdf.js `.textLayer` (integration
-// plan §4, Approach A). The layer keeps selection, Overlayer and TTS working
-// because the spans live in the same container pdf.js already manages.
+// Injects OCR paragraph nodes into the existing pdf.js `.textLayer` (integration
+// plan §4, Approach A). Each paragraph is a single contiguous `<p class="ocr-paragraph">`
+// element with normal spaces — just like a native EPUB paragraph — so TTS reads
+// whole sentences/paragraphs instead of one word per utterance. Per-word bounding
+// boxes are retained as JSON data attributes for selection/highlight support.
 //
-// Geometry mirrors pdfjsLib.TextLayer: absolute CSS-px boxes, a font-size equal
-// to the box height, `transform: scaleX(sx)` with `transform-origin: 0 0`, and
-// NO fixed CSS width (a width would shift `dir="rtl"` Arabic spans). A trailing
-// space text node is required by `joinPDFLines`.
+// Geometry mirrors pdfjsLib.TextLayer: `dir`/`lang` on the paragraph, and all
+// per-word boxes stored as `data-ocr-boxes` JSON. No `position: absolute` spans.
 
 import type { OCRBBox, OCRPageOutcome, OCRWord, TextLayerItem } from './types';
 import type { PageArea } from './scannedPage';
 import { pdfBoxToDisplay, type ViewportLike } from './ocrGeometry';
-
-const MIN_SCALE_X = 0.25;
-const MAX_SCALE_X = 4;
 
 export const dominantLang = (words: readonly OCRWord[]): 'ar' | 'en' => {
   let arabic = 0;
@@ -30,10 +27,10 @@ export const collectTextItems = (doc: Document): TextLayerItem[] => {
   if (!layer) return [];
   const layerRect = layer.getBoundingClientRect();
   const items: TextLayerItem[] = [];
-  layer.querySelectorAll('span').forEach((span) => {
-    const rect = span.getBoundingClientRect();
+  layer.querySelectorAll('span, p').forEach((el) => {
+    const rect = el.getBoundingClientRect();
     items.push({
-      str: span.textContent ?? '',
+      str: el.textContent ?? '',
       x: rect.left - layerRect.left,
       y: rect.top - layerRect.top,
       width: rect.width,
@@ -64,20 +61,6 @@ export const collectTextItemsFromPage = async (
     };
   });
 };
-
-const measureTextWidth = (text: string, fontSize: number): number => {
-  const canvas = document.createElement('canvas');
-  const context = canvas.getContext('2d');
-  if (!context) return 0;
-  context.font = `${fontSize}px sans-serif`;
-  const width = context.measureText(text).width;
-  canvas.width = 0;
-  canvas.height = 0;
-  return width;
-};
-
-const clampScaleX = (value: number): number =>
-  Number.isFinite(value) ? Math.min(MAX_SCALE_X, Math.max(MIN_SCALE_X, value)) : 1;
 
 /** Page-number-like line: optional brackets/dashes around Arabic or Western digits. */
 const PAGE_NUMBER_RE = /^[\s\-–—()[\]{}<>]*[0-9٠-٩\u0660-\u0669]+[\s\-–—()[\]{}<>]*$/;
@@ -123,43 +106,44 @@ export const isMarginaliaLine = (
   return words.length <= maxShortLineWords && text.length <= 80;
 };
 
-const makeSpan = (
+const makePara = (
   doc: Document,
-  word: OCRWord,
-  box: OCRBBox,
+  entries: Entries,
   lang: 'ar' | 'en',
-  marginal = false,
-): HTMLSpanElement => {
-  const span = doc.createElement('span');
-  span.className = 'ocr-word';
-  span.textContent = word.text;
-  span.dir = word.dir;
-  span.lang = lang;
-  span.dataset['ocrWord'] = '';
-  span.dataset['ocrBbox'] = JSON.stringify(box);
-  if (marginal) {
-    span.dataset['ocrMarginalia'] = 'true';
-    span.setAttribute('aria-hidden', 'true');
-  }
+  paraIdx: number,
+): HTMLParagraphElement => {
+  const para = doc.createElement('p');
+  para.className = 'ocr-paragraph';
+  para.dataset['ocrPara'] = String(paraIdx);
+  para.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  para.lang = lang;
 
-  const height = Math.max(1, box.y1 - box.y0);
-  const width = Math.max(0, box.x1 - box.x0);
-  span.style.position = 'absolute';
-  span.style.left = `${box.x0}px`;
-  span.style.top = `${box.y0}px`;
-  span.style.fontSize = `${height}px`;
-  span.style.lineHeight = '1';
-  span.style.transformOrigin = '0 0';
-  span.style.whiteSpace = 'pre';
-  span.style.color = 'transparent';
-
-  const measured = measureTextWidth(word.text, height);
-  if (measured > 0 && width > 0) {
-    const sx = clampScaleX(width / measured);
-    if (Math.abs(sx - 1) > 0.01) span.style.transform = `scaleX(${sx})`;
+  const textParts: string[] = [];
+  const allBoxes: OCRBBox[] = [];
+  for (const entry of entries) {
+    textParts.push(entry.word.text);
+    allBoxes.push(entry.box);
+    textParts.push(' ');
   }
-  return span;
+  if (textParts.length) textParts.pop(); // drop trailing space
+
+  para.textContent = textParts.join('');
+
+  if (allBoxes.length) {
+    para.dataset['ocrBoxes'] = JSON.stringify(
+      allBoxes.map((b) => ({
+        x0: Math.round(b.x0),
+        y0: Math.round(b.y0),
+        x1: Math.round(b.x1),
+        y1: Math.round(b.y1),
+      })),
+    );
+  }
+  return para;
 };
+
+// Type helper for entries arrays (kept local to avoid exporting internal types)
+type Entries = Array<{ word: OCRWord; box: OCRBBox }>;
 
 const isArabicWord = (word: OCRWord): boolean => word.script === 'arabic';
 
@@ -218,7 +202,10 @@ export const buildOCRFragment = (
 
   const lang = dominantLang(words);
   const ordered = orderLineWords(words.map((word, i) => ({ word, box: pdfBoxes[i]! })));
-  const displayBoxes = ordered.map(({ box }) => pdfBoxToDisplay(displayViewport, box));
+  const entries = ordered.map((entry) => ({
+    word: entry.word,
+    box: pdfBoxToDisplay(displayViewport, entry.box),
+  }));
   const skipMarginalia = options.skipMarginalia ?? true;
   const marginalLines = new Set<number>();
   if (skipMarginalia) {
@@ -230,27 +217,51 @@ export const buildOCRFragment = (
     });
     for (const indices of lines.values()) {
       const lineWords = indices.map((i) => ordered[i]!.word);
-      const lineBoxes = indices.map((i) => displayBoxes[i]!);
+      const lineBoxes = indices.map((i) => entries[i]!.box);
       if (isMarginaliaLine(lineWords, lineBoxes, displayViewport.height, options)) {
         for (const i of indices) marginalLines.add(ordered[i]!.word.lineIndex);
       }
     }
   }
 
-  for (let position = 0; position < ordered.length; position++) {
-    const { word } = ordered[position]!;
-    const box = displayBoxes[position]!;
-    const next = ordered[position + 1];
-    const last = position === ordered.length - 1;
-    fragment.appendChild(makeSpan(doc, word, box, lang, marginalLines.has(word.lineIndex)));
-    if (!last) fragment.appendChild(doc.createTextNode(' '));
-    if (
-      !last &&
-      next &&
-      (next.word.lineIndex !== word.lineIndex || next.word.paragraphIndex !== word.paragraphIndex)
-    ) {
-      fragment.appendChild(doc.createElement('br'));
+  // Group ordered words into contiguous paragraph <p> elements so TTS reads
+  // whole sentences/paragraphs instead of one word per utterance.
+  const paragraphs = new Map<number, Entries>();
+  entries.forEach((entry) => {
+    const paraIdx = entry.word.paragraphIndex;
+    const group = paragraphs.get(paraIdx);
+    if (group) group.push(entry);
+    else paragraphs.set(paraIdx, [entry]);
+  });
+
+  let paraCounter = 0;
+  for (const [, paraEntries] of paragraphs) {
+    // Filter out marginalia lines, keep contiguous text with normal spaces
+    const textParts: string[] = [];
+    const allBoxes: OCRBBox[] = [];
+    for (const entry of paraEntries) {
+      if (marginalLines.has(entry.word.lineIndex)) continue;
+      textParts.push(entry.word.text);
+      allBoxes.push(entry.box);
+      textParts.push(' ');
     }
+    if (!textParts.length) continue; // skip entirely marginalia paragraphs
+    textParts.pop(); // drop trailing space
+
+    const para = makePara(doc, paraEntries as Entries, lang, paraCounter);
+    para.textContent = textParts.join('');
+    if (allBoxes.length) {
+      para.dataset['ocrBoxes'] = JSON.stringify(
+        allBoxes.map((b) => ({
+          x0: Math.round(b.x0),
+          y0: Math.round(b.y0),
+          x1: Math.round(b.x1),
+          y1: Math.round(b.y1),
+        })),
+      );
+    }
+    fragment.appendChild(para);
+    paraCounter++;
   }
   return fragment;
 };

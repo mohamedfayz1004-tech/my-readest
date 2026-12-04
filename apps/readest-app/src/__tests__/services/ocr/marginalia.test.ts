@@ -43,17 +43,15 @@ const outcome = (words: OCRWord[]): OCRPageOutcome => ({
 });
 
 describe('OCR marginalia filtering', () => {
-  it('marks a short running title in the top margin', () => {
+  it('filters out a short running title in the top margin', () => {
     const words = [word(0, 'Book Title', { x0: 10, y0: 10, x1: 80, y1: 30 }, 0)];
     const boxes = words.map((w) => w.bbox);
     expect(isMarginaliaLine(words, boxes, 800)).toBe(true);
     const fragment = buildOCRFragment(document, outcome(words), boxes, viewport(600, 800));
-    const span = fragment.querySelector('span')!;
-    expect(span.dataset['ocrMarginalia']).toBe('true');
-    expect(span.getAttribute('aria-hidden')).toBe('true');
+    expect(fragment.querySelectorAll('p.ocr-paragraph')).toHaveLength(0);
   });
 
-  it('marks Western and Arabic-Indic page numbers in the bottom margin', () => {
+  it('filters out Western and Arabic-Indic page numbers in the bottom margin', () => {
     for (const text of ['50', '٥٠', '- 50 -']) {
       const words = [
         word(
@@ -67,7 +65,7 @@ describe('OCR marginalia filtering', () => {
       const boxes = words.map((w) => w.bbox);
       expect(isMarginaliaLine(words, boxes, 800)).toBe(true);
       const fragment = buildOCRFragment(document, outcome(words), boxes, viewport(600, 800));
-      expect(fragment.querySelector('span')!.dataset['ocrMarginalia']).toBe('true');
+      expect(fragment.querySelectorAll('p.ocr-paragraph')).toHaveLength(0);
     }
   });
 
@@ -76,7 +74,8 @@ describe('OCR marginalia filtering', () => {
     const boxes = words.map((w) => w.bbox);
     expect(isMarginaliaLine(words, boxes, 800)).toBe(false);
     const fragment = buildOCRFragment(document, outcome(words), boxes, viewport(600, 800));
-    expect(fragment.querySelector('span')!.dataset['ocrMarginalia']).toBeUndefined();
+    expect(fragment.querySelectorAll('p.ocr-paragraph')).toHaveLength(1);
+    expect(fragment.textContent).toContain('The body continues here');
   });
 
   it('can be disabled', () => {
@@ -85,6 +84,7 @@ describe('OCR marginalia filtering', () => {
     const fragment = buildOCRFragment(document, outcome(words), boxes, viewport(600, 800), {
       skipMarginalia: false,
     });
-    expect(fragment.querySelector('span')!.dataset['ocrMarginalia']).toBeUndefined();
+    expect(fragment.querySelectorAll('p.ocr-paragraph')).toHaveLength(1);
+    expect(fragment.textContent).toContain('50');
   });
 });

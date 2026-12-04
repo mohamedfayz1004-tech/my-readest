@@ -145,8 +145,27 @@ const QuotesPage = () => {
           const normalizedHash = book.hash.trim().toLowerCase();
           const realBook = library.find((b) => b.hash.trim().toLowerCase() === normalizedHash);
           const isExpanded = expanded === book.hash;
-          const displayBook =
-            realBook ?? ({ ...book, format: 'EPUB', createdAt: 0, updatedAt: 0 } as Book);
+          // Build a minimal Book from QuoteBook when the library row isn't
+          // available yet, carrying cover metadata so BookCover resolves covers.
+          const displayBook: Book =
+            realBook ?? {
+              hash: book.hash,
+              title: book.title,
+              author: book.author,
+              format: 'EPUB',
+              coverImageUrl: book.coverImageUrl ?? null,
+              coverHash: book.coverHash ?? null,
+              metadata: book.coverImageUrl
+                ? {
+                    title: book.title,
+                    author: book.author,
+                    language: 'und',
+                    coverImageUrl: book.coverImageUrl,
+                  }
+                : undefined,
+              createdAt: 0,
+              updatedAt: 0,
+            };
           return (
             <section
               key={book.hash}
@@ -159,7 +178,7 @@ const QuotesPage = () => {
                 aria-expanded={isExpanded}
               >
                 <div className='h-20 w-14 shrink-0 overflow-hidden rounded-md border border-base-200/60 shadow-sm'>
-                  <BookCover book={displayBook} mode='grid' />
+                  <BookCover book={displayBook} mode='grid' coverFit='crop' />
                 </div>
                 <span className='flex min-w-0 flex-1 flex-col gap-0.5'>
                   <span dir='auto' className='text-base-content line-clamp-2 font-semibold'>

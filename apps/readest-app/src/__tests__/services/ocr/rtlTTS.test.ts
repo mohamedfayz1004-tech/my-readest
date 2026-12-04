@@ -60,7 +60,7 @@ describe('Arabic RTL TTS order', () => {
       { x0: 200, y0: 0, x1: 250, y1: 10 },
       { x0: 300, y0: 0, x1: 350, y1: 10 },
     ];
-    expect(injectOCRSpans(doc, outcome(words), boxes, viewport)).toBe(true);
+    expect(injectOCRSpans(doc, outcome(words), boxes, viewport, { skipMarginalia: false })).toBe(true);
     const tts = new TTS(doc, textWalker, pdfNodeFilter, vi.fn(), 'word');
     expect(stripTags(tts.start()!)).toBe('الأول الثاني الثالث');
   });
@@ -78,7 +78,7 @@ describe('Arabic RTL TTS order', () => {
       { x0: 200, y0: 0, x1: 250, y1: 25 },
       { x0: 300, y0: 5, x1: 350, y1: 20 },
     ];
-    expect(injectOCRSpans(doc, outcome(words), boxes, viewport)).toBe(true);
+    expect(injectOCRSpans(doc, outcome(words), boxes, viewport, { skipMarginalia: false })).toBe(true);
     const layer = doc.querySelector('.textLayer') as HTMLElement;
     expect(layer.dataset['ocrLayer']).toBe('true');
     expect(layer.textContent).toBe('الأول الثاني الثالث');
@@ -99,7 +99,7 @@ describe('Arabic RTL TTS order', () => {
       { x0: 200, y0: 0, x1: 250, y1: 10 },
       { x0: 100, y0: 0, x1: 150, y1: 10 },
     ];
-    expect(injectOCRSpans(doc, outcome(words), boxes, viewport)).toBe(true);
+    expect(injectOCRSpans(doc, outcome(words), boxes, viewport, { skipMarginalia: false })).toBe(true);
     const tts = new TTS(doc, textWalker, pdfNodeFilter, vi.fn(), 'word');
     expect(stripTags(tts.start()!)).toBe('مرحبا hello world');
   });

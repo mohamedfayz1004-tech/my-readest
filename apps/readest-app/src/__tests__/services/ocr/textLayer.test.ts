@@ -53,34 +53,33 @@ beforeEach(() => {
 });
 
 describe('textLayer', () => {
-  it('builds spans with a trailing space and no fixed width', () => {
+  it('builds a paragraph with words separated by spaces', () => {
     const doc = document.implementation.createHTMLDocument('t');
     const fragment = buildOCRFragment(
       doc,
       outcome([word(0, 'Hello', 0, 'latin'), word(1, 'world', 1, 'latin')]),
       boxes,
       viewport,
+      { skipMarginalia: false },
     );
-    const spans = fragment.querySelectorAll('span');
-    expect(spans).toHaveLength(2);
-    expect(spans[0]!.textContent).toBe('Hello');
-    expect(fragment.textContent).toBe('Hello world');
-    expect(spans[0]!.style.width).toBe('');
-    expect(spans[0]!.style.transform).toContain('scaleX');
-    expect(fragment.querySelector('br')).not.toBeNull();
+    const paras = fragment.querySelectorAll('p.ocr-paragraph');
+    expect(paras).toHaveLength(1);
+    expect(paras[0]!.textContent).toBe('Hello world');
+    expect(fragment.querySelector('span')).toBeNull();
   });
 
-  it('sets rtl and lang for Arabic words', () => {
+  it('sets rtl and lang for Arabic paragraphs', () => {
     const doc = document.implementation.createHTMLDocument('t');
     const fragment = buildOCRFragment(
       doc,
       outcome([word(0, 'مرحبا', 0, 'arabic')]),
       [boxes[0]!],
       viewport,
+      { skipMarginalia: false },
     );
-    const span = fragment.querySelector('span')!;
-    expect(span.dir).toBe('rtl');
-    expect(span.lang).toBe('ar');
+    const para = fragment.querySelector('p.ocr-paragraph')!;
+    expect(para.dir).toBe('rtl');
+    expect(para.lang).toBe('ar');
   });
 
   it('injects into the existing text layer and reports dominant lang', () => {
@@ -90,9 +89,9 @@ describe('textLayer', () => {
     expect(dominantLang(words)).toBe('en');
     expect(injectOCRSpans(doc, outcome(words), boxes, viewport)).toBe(true);
     const layer = doc.querySelector('.textLayer')!;
-    expect(layer.querySelectorAll('span')).toHaveLength(2);
+    expect(layer.querySelectorAll('p.ocr-paragraph')).toHaveLength(1);
     expect((layer as HTMLElement).lang).toBe('en');
-    expect(collectTextItems(doc)).toHaveLength(2);
+    expect(collectTextItems(doc)).toHaveLength(1);
   });
 
   it('does not inject when the source is the usable text layer', () => {
@@ -100,5 +99,60 @@ describe('textLayer', () => {
     doc.body.innerHTML = '<div class="textLayer"></div>';
     const usable: OCRPageOutcome = { source: 'text-layer', profile: { class: 'usable' } as never };
     expect(injectOCRSpans(doc, usable, [], viewport)).toBe(false);
+  });
+
+  it('groups 10 English OCR words into 1 paragraph container (not 10 blocks)', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    const words = Array.from({ length: 10 }, (_, i) => word(i, `word${i}`, 0, 'latin'));
+    const wordBoxes = words.map((_, i) => ({ x0: i * 15, y0: 0, x1: i * 15 + 12, y1: 10 }));
+    const fragment = buildOCRFragment(doc, outcome(words), wordBoxes, viewport, {
+      skipMarginalia: false,
+    });
+    const paras = fragment.querySelectorAll('[data-ocr-para]');
+    expect(paras).toHaveLength(1);
+    expect(paras[0]!.getAttribute('data-ocr-para')).toBe('0');
+    expect(fragment.querySelectorAll('span')).toHaveLength(0);
+    expect(paras[0]!.textContent).toContain(
+      'word0 word1 word2 word3 word4 word5 word6 word7 word8 word9',
+    );
+  });
+
+  it('groups 10 Arabic RTL OCR words into 1 paragraph container (not 10 blocks)', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    const words = Array.from({ length: 10 }, (_, i) => word(i, `كلمة${i}`, 0, 'arabic'));
+    const wordBoxes = words.map((_, i) => ({ x0: i * 15, y0: 0, x1: i * 15 + 12, y1: 10 }));
+    const fragment = buildOCRFragment(doc, outcome(words), wordBoxes, viewport, {
+      skipMarginalia: false,
+    });
+    const paras = fragment.querySelectorAll('[data-ocr-para]');
+    expect(paras).toHaveLength(1);
+    expect(paras[0]!.getAttribute('data-ocr-para')).toBe('0');
+    expect(fragment.querySelectorAll('span')).toHaveLength(0);
+    // Every Arabic paragraph should be RTL
+    expect(paras[0]!.dir).toBe('rtl');
+    expect(paras[0]!.lang).toBe('ar');
+  });
+
+  it('assigns separate data-ocr-para indices to multiple paragraphs', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    const para1 = Array.from({ length: 5 }, (_, i) => word(i, `p1w${i}`, 0, 'latin'));
+    para1.forEach((w) => {
+      w.paragraphIndex = 0;
+    });
+    const para2 = Array.from({ length: 5 }, (_, i) => word(i + 5, `p2w${i}`, 1, 'latin'));
+    para2.forEach((w) => {
+      w.paragraphIndex = 1;
+    });
+    const allWords = [...para1, ...para2];
+    const wordBoxes = allWords.map((_, i) => ({ x0: i * 15, y0: 0, x1: i * 15 + 12, y1: 10 }));
+    const fragment = buildOCRFragment(doc, outcome(allWords), wordBoxes, viewport, {
+      skipMarginalia: false,
+    });
+    const paras = fragment.querySelectorAll('[data-ocr-para]');
+    expect(paras).toHaveLength(2);
+    expect(paras[0]!.getAttribute('data-ocr-para')).toBe('0');
+    expect(paras[1]!.getAttribute('data-ocr-para')).toBe('1');
+    expect(paras[0]!.textContent).toBe('p1w0 p1w1 p1w2 p1w3 p1w4');
+    expect(paras[1]!.textContent).toBe('p2w0 p2w1 p2w2 p2w3 p2w4');
   });
 });
