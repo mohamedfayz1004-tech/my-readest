@@ -77,7 +77,7 @@ describe('textLayer', () => {
       viewport,
       { skipMarginalia: false },
     );
-    const para = fragment.querySelector('p.ocr-paragraph')!;
+    const para = fragment.querySelector<HTMLElement>('p.ocr-paragraph')!;
     expect(para.dir).toBe('rtl');
     expect(para.lang).toBe('ar');
   });
@@ -129,8 +129,9 @@ describe('textLayer', () => {
     expect(paras[0]!.getAttribute('data-ocr-para')).toBe('0');
     expect(fragment.querySelectorAll('span')).toHaveLength(0);
     // Every Arabic paragraph should be RTL
-    expect(paras[0]!.dir).toBe('rtl');
-    expect(paras[0]!.lang).toBe('ar');
+    const paraEl = paras[0]! as HTMLElement;
+    expect(paraEl.dir).toBe('rtl');
+    expect(paraEl.lang).toBe('ar');
   });
 
   it('assigns separate data-ocr-para indices to multiple paragraphs', () => {
