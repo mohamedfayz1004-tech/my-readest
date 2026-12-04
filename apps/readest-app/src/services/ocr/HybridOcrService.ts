@@ -46,6 +46,8 @@ export class HybridOcrService implements OCRProvider {
   private config: HybridOcrConfig;
   private providers: Array<{ name: string; provider: OCRProvider | null; enabled: boolean }> = [];
   private tesseract: TesseractJsProvider | null = null;
+  private lastEngine: 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract' | null = null;
+  private lastFallbackReason: string | null = null;
 
   constructor(config: HybridOcrConfig) {
     this.config = config;
@@ -90,15 +92,22 @@ export class HybridOcrService implements OCRProvider {
       });
     }
 
-    // Safety net: Tesseract
-    if (this.config.mode === 'offline-tesseract') {
-      this.tesseract = new TesseractJsProvider();
+    // Safety net: Tesseract — always present in auto and offline-paddle modes,
+    // and the only tier in offline-tesseract mode, so Auto never returns empty
+    // if PaddleOCR fails to initialize on Android WebView.
+    if (this.config.mode === 'auto' || this.config.mode === 'offline-paddle' || this.config.mode === 'offline-tesseract') {
+      if (!this.tesseract) this.tesseract = new TesseractJsProvider();
       this.providers.push({
         name: 'Tesseract',
         provider: this.tesseract,
         enabled: true,
       });
     }
+  }
+
+  updateConfig(next: Partial<HybridOcrConfig>): void {
+    this.config = { ...this.config, ...next };
+    this.buildProviders();
   }
 
   async recognizePage(
@@ -113,6 +122,7 @@ export class HybridOcrService implements OCRProvider {
     const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
     const ordered = [...this.providers].filter((p) => p.enabled && p.provider);
 
+    let tried: string[] = [];
     for (const tier of ordered) {
       if (!tier.provider) continue;
 
@@ -122,9 +132,12 @@ export class HybridOcrService implements OCRProvider {
       try {
         onProgress?.({ id: tier.name, status: 'recognizing text', progress: 0 });
         const result = await tier.provider.recognizePage(input, onProgress);
+        this.lastEngine = tier.name as 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract';
+        this.lastFallbackReason = tried.length ? `${tried.join(' → ')} → ${tier.name}` : null;
         return { ...result, ocrVersion: `${tier.name}:${result.ocrVersion}` };
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
+        tried.push(tier.name);
         // 429 means cooldown — fall through to next tier automatically
         // 401 means misconfigured — fall through
         // Network errors — fall through
@@ -134,7 +147,19 @@ export class HybridOcrService implements OCRProvider {
     }
 
     // All tiers failed — return empty result rather than crashing
+    this.lastFallbackReason = tried.length ? `${tried.join(' → ')} → all tiers failed` : 'no tiers available';
+    this.lastEngine = null;
     return this.emptyResult(languages);
+  }
+
+  /** Engine that produced the last successful result (null if none yet). */
+  getLastEngine(): 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract' | null {
+    return this.lastEngine;
+  }
+
+  /** Short human-readable fallback chain for the last attempt, or null if none. */
+  getLastFallbackReason(): string | null {
+    return this.lastFallbackReason;
   }
 
   cancel(): void {

@@ -251,6 +251,8 @@ const FoliateViewer: React.FC<{
     text: string;
     error: boolean;
     progress: number;
+    engine?: 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract';
+    fallbackReason?: string;
   } | null>(null);
   const lastOcrSection = useRef(0);
   const ocrReadyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -367,10 +369,12 @@ const FoliateViewer: React.FC<{
 
     const cache = new OCRCache();
     const provider = new HybridOcrService({
-      mode: 'auto',
+      mode: settings.ocrMode ?? 'auto',
       cache,
-      geminiApiKey: undefined,
-      openRouterApiKey: undefined,
+      geminiApiKey: settings.ocrGeminiApiKey,
+      geminiModel: settings.ocrGeminiModel,
+      openRouterApiKey: settings.ocrOpenRouterApiKey,
+      openRouterModel: settings.ocrOpenRouterModel,
       includeTableDiagramNarration: settings.ocrReadTablesDiagrams,
     });
     const queue = new OCRQueue();
@@ -439,7 +443,11 @@ const FoliateViewer: React.FC<{
         ocrPages += 1;
         ocrWords += outcome.result?.words.length ?? 0;
       }
-      return { outcome, pdfBoxes, ok };
+      const engine = (outcome.result?.ocrVersion?.split(':')[0] ??
+        undefined) as
+        | 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract' | undefined;
+      const fallbackReason = provider.getLastFallbackReason?.() ?? undefined;
+      return { outcome, pdfBoxes, ok, engine, fallbackReason };
     };
 
     const preload = (sectionIndex: number) => {
@@ -515,7 +523,10 @@ const FoliateViewer: React.FC<{
       setOcrStatus({ text: 'Loading OCR engine…', error: false, progress: 0 });
       const cached = await cache.get(bookKey, sectionIndex + 1);
       if (cached) {
-        setOcrStatus({ text: 'Ready', error: false, progress: 100 });
+        const cachedEngine = (cached.result?.ocrVersion?.split(':')[0] ??
+          undefined) as
+          | 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract' | undefined;
+        setOcrStatus({ text: 'Ready', error: false, progress: 100, engine: cachedEngine });
         ocrReadyTimer.current = setTimeout(
           () => setOcrStatus((s) => (s?.text === 'Ready' ? null : s)),
           1200,
@@ -549,6 +560,8 @@ const FoliateViewer: React.FC<{
                 text: result?.ok ? 'Ready' : 'OCR: no text layer',
                 error: false,
                 progress: result?.ok ? 100 : 0,
+                engine: result?.engine,
+                fallbackReason: result?.fallbackReason,
               });
               if (result?.ok) {
                 ocrReadyTimer.current = setTimeout(
@@ -563,6 +576,8 @@ const FoliateViewer: React.FC<{
                 text: `OCR error: ${message.slice(0, 80)}`,
                 error: true,
                 progress: 0,
+                engine: undefined,
+                fallbackReason: undefined,
               });
               resolve(false);
             }
@@ -615,7 +630,7 @@ const FoliateViewer: React.FC<{
       book.ocrCacheStats = undefined;
       book.ocrClearCache = undefined;
     };
-  }, [bookData?.book, bookData?.bookDoc, bookKey, viewSettings]);
+  }, [bookData?.book, bookData?.bookDoc, bookKey, viewSettings, settings]);
 
   // Coalesce setProgress writes within a single animation frame.
   //
@@ -2215,11 +2230,26 @@ const FoliateViewer: React.FC<{
             >
               <div className='flex items-center gap-2'>
                 {ocrStatus.error ? (
-                  <span className='text-error min-w-0 flex-1 whitespace-normal break-words line-clamp-3'>{ocrStatus.text}</span>
+                  <>
+                    <span className='text-error min-w-0 flex-1 whitespace-normal break-words line-clamp-3'>{ocrStatus.text}</span>
+                    {ocrStatus.fallbackReason && (
+                      <span className='text-base-content/50 text-[10px] tabular-nums whitespace-normal break-words line-clamp-2'>{ocrStatus.fallbackReason}</span>
+                    )}
+                  </>
                 ) : (
                   <>
                     <span className='inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-base-content/30 border-t-base-content' />
                     <span className='min-w-0 flex-1 whitespace-normal break-words line-clamp-3 tabular-nums'>{ocrStatus.text}</span>
+                    {ocrStatus.engine && (
+                      <span className='text-base-content/60 text-[10px] tabular-nums shrink-0 whitespace-nowrap'>
+                        {ocrStatus.engine}
+                      </span>
+                    )}
+                    {ocrStatus.fallbackReason && (
+                      <span className='text-base-content/50 text-[10px] tabular-nums shrink-0 whitespace-nowrap truncate max-w-[120px]'>
+                        {ocrStatus.fallbackReason}
+                      </span>
+                    )}
                   </>
                 )}
                 <button
@@ -2370,6 +2400,11 @@ const FoliateViewer: React.FC<{
                 <span className='inline-block h-3 w-3 animate-spin rounded-full border-2 border-base-content/30 border-t-base-content' />
               )}
               <span className='font-medium'>OCR</span>
+              {ocrStatus.engine && (
+                <span className='text-base-content/60 text-[10px] tabular-nums shrink-0 whitespace-nowrap'>
+                  {ocrStatus.engine}
+                </span>
+              )}
               <span className='text-base-content/60 tabular-nums'>{ocrStatus.progress}%</span>
             </button>
           )}
