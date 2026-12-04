@@ -136,6 +136,9 @@ export class PaddleOcrProvider implements OCRProvider {
       const crop = this.cropLine(pixelData, box);
       if (crop.data.length === 0) continue;
 
+      // Lightweight contrast normalization for faint/gray scanned crops
+      this.normalizeContrast(crop.data, crop.width, crop.height);
+
       // Preprocess for recognition (height = 48, dynamic width to avoid squishing long lines)
       const recW = Math.max(REC_INPUT_WIDTH, Math.ceil((crop.width / crop.height) * REC_INPUT_HEIGHT));
       const recInput = this.preprocessRec(crop.data, crop.width, crop.height, recW);
@@ -407,6 +410,28 @@ export class PaddleOcrProvider implements OCRProvider {
     return this.resizeBilinear(src, srcW, srcH, dstW, dstH);
   }
 
+  // Lightweight contrast normalization: stretch luminance to [0,255] with a
+  // floor so faint/gray scanned crops don't get drowned in noise.
+  private normalizeContrast(data: Uint8ClampedArray, w: number, h: number): void {
+    let minL = 255, maxL = 0;
+    for (let i = 0; i < w * h * 4; i += 4) {
+      const l = (data[i]! + data[i + 1]! + data[i + 2]!) / 3;
+      if (l < minL) minL = l;
+      if (l > maxL) maxL = l;
+    }
+    const range = maxL - minL;
+    if (range < 8) return; // near-uniform: skip to avoid amplifying noise
+    const scale = 255 / range;
+    for (let i = 0; i < w * h * 4; i += 4) {
+      const l = (data[i]! + data[i + 1]! + data[i + 2]!) / 3;
+      const n = Math.min(255, Math.max(0, (l - minL) * scale));
+      const boost = n / Math.max(1, l);
+      data[i] = Math.min(255, Math.max(0, data[i]! * boost))!;
+      data[i + 1] = Math.min(255, Math.max(0, data[i + 1]! * boost))!;
+      data[i + 2] = Math.min(255, Math.max(0, data[i + 2]! * boost))!;
+    }
+  }
+
   // ========================================================================
   // DBNet detection (det.onnx)
   // ========================================================================
@@ -547,12 +572,28 @@ export class PaddleOcrProvider implements OCRProvider {
 
     const cropW = x1 - x0;
     const cropH = y1 - y0;
-    const crop = new Uint8ClampedArray(cropW * cropH * 4);
+    const pad = 4; // white border padding to protect Arabic dots at crop edges
+    const paddedW = cropW + pad * 2;
+    const paddedH = cropH + pad * 2;
+    const crop = new Uint8ClampedArray(paddedW * paddedH * 4);
+
+    // Fill with white (255, 255, 255, 255)
+    for (let i = 0; i < paddedW * paddedH * 4; i += 4) {
+      crop[i] = 255;
+      crop[i + 1] = 255;
+      crop[i + 2] = 255;
+      crop[i + 3] = 255;
+    }
 
     for (let y = 0; y < cropH; y++) {
+      const srcY = y0 + y;
+      if (srcY < 0 || srcY >= srcH) continue;
+      const dstY = y + pad;
       for (let x = 0; x < cropW; x++) {
-        const srcOffset = ((y0 + y) * srcW + (x0 + x)) * 4;
-        const dstOffset = (y * cropW + x) * 4;
+        const srcX = x0 + x;
+        if (srcX < 0 || srcX >= srcW) continue;
+        const srcOffset = (srcY * srcW + srcX) * 4;
+        const dstOffset = (dstY * paddedW + (x + pad)) * 4;
         crop[dstOffset] = data[srcOffset]!;
         crop[dstOffset + 1] = data[srcOffset + 1]!;
         crop[dstOffset + 2] = data[srcOffset + 2]!;
@@ -560,7 +601,7 @@ export class PaddleOcrProvider implements OCRProvider {
       }
     }
 
-    return { data: crop, width: cropW, height: cropH };
+    return { data: crop, width: paddedW, height: paddedH };
   }
 
   private preprocessRec(
