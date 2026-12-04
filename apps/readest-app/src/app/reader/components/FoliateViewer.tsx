@@ -49,7 +49,6 @@ import { HybridOcrService } from '@/services/ocr/HybridOcrService';
 import { OCRCache } from '@/services/ocr/indexedDBCache';
 import { OCRQueue } from '@/services/ocr/OCRQueue';
 import { collectTextItemsFromPage, injectOCRSpans } from '@/services/ocr/textLayer';
-import { PreparingPages } from './PreparingPages';
 import { useEinkMode } from '@/hooks/useEinkMode';
 import { bookOrbitProgressProvider } from '../hooks/bookOrbitProgressProvider';
 import { grimmoryProgressProvider } from '../hooks/grimmoryProgressProvider';
@@ -248,7 +247,7 @@ const FoliateViewer: React.FC<{
   const isViewCreated = useRef(false);
   const doubleClickDisabled = useRef(!!viewSettings?.disableDoubleClick);
   const [toastMessage, setToastMessage] = useState('');
-  const [ocrStatus, setOcrStatus] = useState<{
+  const [capsuleStatus, setCapsuleStatus] = useState<{
     text: string;
     error: boolean;
     progress: number;
@@ -256,15 +255,14 @@ const FoliateViewer: React.FC<{
     fallbackReason?: string;
   } | null>(null);
   const lastOcrSection = useRef(0);
-  const ocrReadyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queueRef = useRef<OCRQueue | null>(null);
-  const [ocrCacheInfo, setOcrCacheInfo] = useState<{ pages: number; bytes: number } | null>(null);
   const [ocrLang, setOcrLang] = useState<'ar' | 'en' | null>(null);
-  // The pill starts expanded while the engine works, then collapses to a
-  // tappable chip a few seconds after the page settles so it never sits over
-  // the text. Tapping the chip re-opens the controls.
-  const [ocrExpanded, setOcrExpanded] = useState(true);
-  const ocrVisible = ocrStatus !== null;
+  const [capsuleOpen, setCapsuleOpen] = useState(false);
+  const [capsulePos, setCapsulePos] = useState<{ x: number; y: number } | null>(null);
+  const [capsuleDragging, setCapsuleDragging] = useState(false);
+  const dragRef = useRef<{ startX: number; startY: number; clientX: number; clientY: number } | null>(null);
+  const ocrReadyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wasDrag = useRef(false);
 
   // Sliding-window pre-playback gate for scanned PDFs.
   // When the user jumps to page P, we buffer pages P..P+9 before TTS starts.
@@ -279,27 +277,88 @@ const FoliateViewer: React.FC<{
   const pagePReadyResolver = useRef<(() => void) | null>(null);
   const startNowRef = useRef<(() => void) | null>(null);
   const [startNowEnabled, setStartNowEnabled] = useState(false);
+
+  // Persist capsule position in localStorage on mount.
   useEffect(() => {
-    if (!ocrStatus) return;
+    if (typeof localStorage === 'undefined') return;
+    try {
+      const saved = localStorage.getItem('winner-reader-ocr-capsule-pos');
+      if (saved) {
+        const pos = JSON.parse(saved);
+        if (pos && typeof pos.x === 'number' && typeof pos.y === 'number') {
+          setCapsulePos(pos);
+        }
+      }
+    } catch {}
+  }, []);
+
+  const clampCapsulePos = (x: number, y: number) => {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const pad = 8;
+    const capW = 170;
+    const capH = 36;
+    return {
+      x: Math.max(pad, Math.min(x, w - capW - pad)),
+      y: Math.max(pad, Math.min(y, h - capH - pad)),
+    };
+  };
+
+  const handleCapsulePointerDown = (e: React.PointerEvent) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    dragRef.current = {
+      startX: rect.left,
+      startY: rect.top,
+      clientX: e.clientX,
+      clientY: e.clientY,
+    };
+    setCapsuleDragging(true);
+    e.stopPropagation();
+  };
+
+  const handleWindowPointerMove = (e: PointerEvent) => {
+    if (!capsuleDragging || !dragRef.current) return;
+    const dx = e.clientX - dragRef.current.clientX;
+    const dy = e.clientY - dragRef.current.clientY;
+    const { x, y } = clampCapsulePos(dragRef.current.startX + dx, dragRef.current.startY + dy);
+    setCapsulePos({ x, y });
+  };
+
+  const handleWindowPointerUp = () => {
+    if (!capsuleDragging || !dragRef.current) return;
+    setCapsuleDragging(false);
+    dragRef.current = null;
+    const { x, y } = capsulePos ?? { x: 0, y: 0 };
+    try {
+      localStorage.setItem('winner-reader-ocr-capsule-pos', JSON.stringify({ x, y }));
+    } catch {}
+  };
+
+  useEffect(() => {
+    window.addEventListener('pointermove', handleWindowPointerMove);
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+      window.removeEventListener('pointercancel', handleWindowPointerUp);
+    };
+  }, [capsuleDragging, capsulePos]);
+
+  useEffect(() => {
+    if (!capsuleStatus) return;
     const settled =
-      ocrStatus.error ||
-      ocrStatus.text === 'Ready' ||
-      ocrStatus.text.startsWith('OCR cache cleared') ||
-      ocrStatus.text.startsWith('OCR paused');
+      capsuleStatus.error ||
+      capsuleStatus.text === 'Ready' ||
+      capsuleStatus.text.startsWith('OCR cache cleared') ||
+      capsuleStatus.text.startsWith('OCR paused');
     if (!settled) {
-      setOcrExpanded(true);
+      setCapsuleOpen(true);
       return;
     }
-    const timer = setTimeout(() => setOcrExpanded(false), 3000);
+    const timer = setTimeout(() => setCapsuleOpen(false), 3000);
     return () => clearTimeout(timer);
-  }, [ocrStatus]);
-  useEffect(() => {
-    if (!ocrVisible) return;
-    const book = bookData?.bookDoc as
-      | { ocrCacheStats?: () => Promise<{ pages: number; bytes: number }> }
-      | undefined;
-    void book?.ocrCacheStats?.().then((stats) => stats && setOcrCacheInfo(stats));
-  }, [ocrVisible, bookData?.book]);
+  }, [capsuleStatus]);
   const [loading, setLoading] = useState(false);
   const [navigating, setNavigating] = useState(false);
   const navSpinnerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -442,7 +501,7 @@ const FoliateViewer: React.FC<{
         onProgress: (progress) => {
           if (signal.aborted) return;
           const percent = Math.round(progress.progress * 100);
-          setOcrStatus({
+          setCapsuleStatus({
             text: `Scanning page ${sectionIndex + 1} — ${percent}%`,
             error: false,
             progress: percent,
@@ -499,11 +558,11 @@ const FoliateViewer: React.FC<{
       await cache.clearBookCache(bookKey);
       ocrPages = 0;
       ocrWords = 0;
-      setOcrStatus({ text: 'OCR cache cleared', error: false, progress: 0 });
+      setCapsuleStatus({ text: 'OCR cache cleared', error: false, progress: 0 });
     };
     const onSleepTimeout = () => {
       queue.pause();
-      setOcrStatus({ text: 'OCR paused (sleep timer)', error: false, progress: 0 });
+      setCapsuleStatus({ text: 'OCR paused (sleep timer)', error: false, progress: 0 });
     };
     eventDispatcher.on('tts-sleep-timeout', onSleepTimeout);
     book.ocrPause = () => queue.pause();
@@ -561,8 +620,8 @@ const FoliateViewer: React.FC<{
         const cachedEngine = (cached.result?.ocrVersion?.split(':')[0] ??
           undefined) as
           | 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract' | undefined;
-        setOcrStatus({ text: 'Ready', error: false, progress: 100, engine: cachedEngine });
-        setOcrExpanded(false);
+        setCapsuleStatus({ text: 'Ready', error: false, progress: 100, engine: cachedEngine });
+        setCapsuleOpen(false);
         const page = (await book.getPDFPage!(sectionIndex)) as {
           getViewport: (p: {
             scale: number;
@@ -678,8 +737,8 @@ const FoliateViewer: React.FC<{
             ?.split(':')[0] as
             | 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract'
             | undefined;
-          setOcrStatus({ text: 'Ready', error: false, progress: 100, engine });
-          setOcrExpanded(false);
+          setCapsuleStatus({ text: 'Ready', error: false, progress: 100, engine });
+          setCapsuleOpen(false);
           return true;
         });
       }
@@ -694,7 +753,7 @@ const FoliateViewer: React.FC<{
           id: `book-${page}`,
           priority: 2,
           run: async () => {
-            setOcrStatus({
+            setCapsuleStatus({
               text: `Book OCR: ${page}/${total}`,
               error: false,
               progress: Math.round((page / Math.max(total, 1)) * 100),
@@ -1185,7 +1244,7 @@ const FoliateViewer: React.FC<{
         const layer = detail.doc.querySelector('.textLayer');
         const textLen = layer?.textContent?.trim().length ?? 0;
         if (textLen === 0) {
-          setOcrStatus(
+          setCapsuleStatus(
             (current) => current ?? { text: 'Scanned page — tap Scan', error: false, progress: 0 },
           );
         }
@@ -2316,218 +2375,206 @@ const FoliateViewer: React.FC<{
         </div>
       )}
       <PositionFollowers bookKey={bookKey} viewRef={viewRef} />
-      {ocrStatus && (
+      {(capsuleStatus || preparingWindow) && (
         <div
-          role='status'
-          aria-live='polite'
-          className='absolute start-2 z-30 max-w-[calc(100%-1rem)]'
-          style={{ bottom: `calc(${safeAreaInsets?.bottom ?? 0}px + 4.5rem)` }}
+          onPointerDown={handleCapsulePointerDown}
+          className={clsx(
+            'fixed z-[200] pointer-events-auto flex flex-col items-start gap-1',
+            capsuleDragging && 'select-none',
+          )}
+          style={{
+            left: capsulePos?.x ?? 16,
+            top: capsulePos?.y ?? 16,
+          }}
         >
-          {ocrExpanded ? (
-            <div
-              className={clsx(
-                'pointer-events-auto rounded-xl border bg-base-100/90 px-3 py-2 text-xs text-base-content shadow-sm backdrop-blur',
-                ocrStatus.error ? 'border-error/40' : 'border-base-content/10',
-              )}
-            >
-              <div className='flex items-center gap-2'>
-                {ocrStatus.error ? (
-                  <>
-                    <span className='text-error min-w-0 flex-1 whitespace-normal break-words line-clamp-3'>{ocrStatus.text}</span>
-                    {ocrStatus.fallbackReason && (
-                      <span className='text-base-content/50 text-[10px] tabular-nums whitespace-normal break-words line-clamp-2'>{ocrStatus.fallbackReason}</span>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <span className='inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-base-content/30 border-t-base-content' />
-                    <span className='min-w-0 flex-1 whitespace-normal break-words line-clamp-3 tabular-nums'>{ocrStatus.text}</span>
-                    {ocrStatus.engine && (
-                      <span className='text-base-content/60 text-[10px] tabular-nums shrink-0 whitespace-nowrap'>
-                        {ocrStatus.engine}
-                      </span>
-                    )}
-                    {ocrStatus.fallbackReason && (
-                      <span className='text-base-content/50 text-[10px] tabular-nums shrink-0 whitespace-nowrap truncate max-w-[120px]'>
-                        {ocrStatus.fallbackReason}
-                      </span>
-                    )}
-                  </>
-                )}
-                <button
-                  type='button'
-                  aria-label={_('Collapse OCR status')}
-                  className='btn-ghost btn-xs shrink-0 rounded-full px-1.5'
-                  onClick={() => setOcrExpanded(false)}
-                >
-                  x
-                </button>
-              </div>
-              {!ocrStatus.error && (
-                <span className='mt-1.5 block h-0.5 w-full overflow-hidden rounded-full bg-base-content/15'>
-                  <span
-                    className='block h-full bg-base-content transition-[width] duration-150'
-                    style={{ width: `${ocrStatus.progress}%` }}
-                  />
+          {/* Collapsed capsule — always visible on scanned books */}
+          <div
+            onClick={() => {
+              if (!wasDrag.current) setCapsuleOpen((o) => !o);
+              wasDrag.current = false;
+            }}
+            className={clsx(
+              'rounded-full border bg-base-100/90 px-3 py-1 text-xs text-base-content shadow-sm backdrop-blur-md flex items-center gap-1.5 cursor-pointer',
+              capsuleStatus?.error && 'border-error/40',
+            )}
+          >
+            {preparingWindow ? (
+              <>
+                <span className='inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-base-content/30 border-t-base-content' />
+                <span className='text-base-content/60 tabular-nums whitespace-nowrap'>
+                  {preparingWindow.readyCount} / {preparingWindow.windowSize}
                 </span>
-              )}
-              <div className='mt-2 flex flex-wrap items-center gap-1'>
-                {ocrStatus.error ? (
-                  <button
-                    type='button'
-                    className='btn-ghost btn-xs rounded-lg bg-base-200 px-2 text-base-content'
-                    onClick={() => {
-                      const book = bookData?.bookDoc as
-                        | { ocrPage?: (i: number, d: Document) => Promise<boolean> }
-                        | undefined;
-                      void book?.ocrPage?.(lastOcrSection.current, document);
-                    }}
-                  >
-                    {_('Retry')}
-                  </button>
-                ) : (
-                  <>
-                    <span className='inline-flex overflow-hidden rounded-lg border border-base-content/10'>
-                      <button
-                        type='button'
-                        aria-pressed={ocrLang === 'ar'}
-                        className={clsx(
-                          'px-2 py-1 tabular-nums',
-                          ocrLang === 'ar'
-                            ? 'bg-base-content text-base-100'
-                            : 'bg-base-200 text-base-content',
-                        )}
-                        onClick={() => {
-                          setOcrLang('ar');
-                          (
-                            bookData?.bookDoc as {
-                              ocrSetLang?: (l: 'ar' | 'en') => void;
-                            }
-                          )?.ocrSetLang?.('ar');
-                          void (
-                            bookData?.bookDoc as {
-                              ocrPage?: (i: number, d: Document) => Promise<boolean>;
-                            }
-                          )?.ocrPage?.(lastOcrSection.current, document);
-                        }}
-                      >
-                        AR
-                      </button>
-                      <button
-                        type='button'
-                        aria-pressed={ocrLang === 'en'}
-                        className={clsx(
-                          'px-2 py-1 tabular-nums',
-                          ocrLang === 'en'
-                            ? 'bg-base-content text-base-100'
-                            : 'bg-base-200 text-base-content',
-                        )}
-                        onClick={() => {
-                          setOcrLang('en');
-                          (
-                            bookData?.bookDoc as {
-                              ocrSetLang?: (l: 'ar' | 'en') => void;
-                            }
-                          )?.ocrSetLang?.('en');
-                          void (
-                            bookData?.bookDoc as {
-                              ocrPage?: (i: number, d: Document) => Promise<boolean>;
-                            }
-                          )?.ocrPage?.(lastOcrSection.current, document);
-                        }}
-                      >
-                        EN
-                      </button>
+                {preparingWindow.engine && (
+                  <span className='text-base-content/60 text-[10px] tabular-nums shrink-0 whitespace-nowrap'>
+                    {preparingWindow.engine}
+                  </span>
+                )}
+              </>
+            ) : capsuleStatus && capsuleStatus.progress >= 100 ? (
+              <>
+                <span className='text-success'>✓</span>
+                <span className='font-medium text-base-content'>OCR</span>
+                {capsuleStatus.engine && (
+                  <span className='text-base-content/60 text-[10px] tabular-nums shrink-0 whitespace-nowrap'>
+                    {capsuleStatus.engine}
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                <span className='text-error'>!</span>
+                <span className='font-medium text-base-content'>OCR</span>
+                {capsuleStatus?.engine && (
+                  <span className='text-base-content/60 text-[10px] tabular-nums shrink-0 whitespace-nowrap'>
+                    {capsuleStatus.engine}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Expanded popover — all controls in one place */}
+          {capsuleOpen && (
+            <div
+              className='mt-2 rounded-lg border bg-base-100/95 p-3 text-xs text-base-content shadow-lg backdrop-blur-md eink:border'
+              style={{ minWidth: '240px', maxWidth: '320px' }}
+            >
+              {/* 10-page sliding-window progress */}
+              {preparingWindow && (
+                <div className='mb-3'>
+                  <div className='flex justify-between mb-1 text-xs text-base-content/60 tabular-nums'>
+                    <span>Pages {preparingWindow.start}–{preparingWindow.end}</span>
+                    <span>
+                      {preparingWindow.readyCount} / {preparingWindow.windowSize}
                     </span>
+                  </div>
+                  <progress
+                    className='progress progress-primary w-full h-2 rounded-full'
+                    value={preparingWindow.readyCount}
+                    max={preparingWindow.windowSize}
+                  />
+                  <div className='flex justify-between mt-1.5 text-[10px] text-base-content/50'>
                     <button
                       type='button'
-                      className='btn-ghost btn-xs rounded-lg bg-base-200 px-2 text-base-content'
-                      onClick={() =>
-                        void (
-                          bookData?.bookDoc as { ocrStartBook?: () => Promise<void> }
-                        )?.ocrStartBook?.()
-                      }
+                      disabled={!startNowEnabled}
+                      onClick={() => startNowRef.current?.()}
+                      className={clsx(
+                        'btn btn-xs btn-ghost',
+                        !startNowEnabled && 'opacity-50 pointer-events-none',
+                      )}
                     >
-                      {_('Scan')}
+                      {_('Start Now')}
                     </button>
                     <button
                       type='button'
-                      className='btn-ghost btn-xs rounded-lg bg-base-200 px-2 text-base-content'
-                      onClick={() => (bookData?.bookDoc as { ocrPause?: () => void })?.ocrPause?.()}
-                    >
-                      {_('Pause')}
-                    </button>
-                    <button
-                      type='button'
-                      className='btn-ghost btn-xs rounded-lg bg-base-200 px-2 text-base-content'
-                      onClick={() =>
-                        void (
-                          bookData?.bookDoc as { ocrClearCache?: () => Promise<void> }
-                        )?.ocrClearCache?.()
-                      }
-                    >
-                      {_('Clear cache')}
-                    </button>
-                    <button
-                      type='button'
-                      className='btn-ghost btn-xs rounded-lg px-2 text-base-content/70'
                       onClick={() => {
-                        (bookData?.bookDoc as { ocrCancel?: () => void })?.ocrCancel?.();
-                        setOcrStatus(null);
+                        queueRef.current?.cancelAll();
+                        setPreparingWindow(null);
+                        setStartNowEnabled(false);
+                        pagePReadyResolver.current?.();
                       }}
+                      className='btn btn-xs btn-ghost'
                     >
                       {_('Cancel')}
                     </button>
-                  </>
-                )}
-              </div>
-              {ocrCacheInfo && ocrCacheInfo.pages > 0 && (
-                <div className='mt-1.5 text-[11px] text-base-content/60 tabular-nums'>
-                  {ocrCacheInfo.pages} pages - {(ocrCacheInfo.bytes / (1024 * 1024)).toFixed(1)} MB
+                  </div>
                 </div>
               )}
+
+              {/* Engine status & diagnostics */}
+              {capsuleStatus && (
+                <div className='mb-3'>
+                  <div className='flex items-center gap-2 mb-1'>
+                    <span className='text-xs text-base-content/70'>{_('Engine')}</span>
+                    <span
+                      className={clsx(
+                        'text-base-content/60 text-[10px] tabular-nums shrink-0 whitespace-nowrap',
+                        capsuleStatus.progress >= 100 ? 'text-success' : 'text-warning',
+                      )}
+                    >
+                      {capsuleStatus.engine}
+                    </span>
+                  </div>
+                  {capsuleStatus.fallbackReason && (
+                    <span className='text-xs text-base-content/50 whitespace-normal break-words leading-none'>
+                      {capsuleStatus.fallbackReason}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Quick controls */}
+              <div className='flex flex-wrap gap-1'>
+                <button
+                  type='button'
+                  aria-pressed={ocrLang === 'ar'}
+                  className={clsx(
+                    'btn btn-xs',
+                    ocrLang === 'ar'
+                      ? 'bg-base-content text-base-100'
+                      : 'bg-base-200 text-base-content',
+                  )}
+                  onClick={() => {
+                    setOcrLang('ar');
+                    void (
+                      bookData?.bookDoc as { ocrPage?: (i: number, d: Document) => Promise<boolean> }
+                    )?.ocrPage?.(lastOcrSection.current, document);
+                  }}
+                >
+                  AR
+                </button>
+                <button
+                  type='button'
+                  aria-pressed={ocrLang === 'en'}
+                  className={clsx(
+                    'btn btn-xs',
+                    ocrLang === 'en'
+                      ? 'bg-base-content text-base-100'
+                      : 'bg-base-200 text-base-content',
+                  )}
+                  onClick={() => {
+                    setOcrLang('en');
+                    void (
+                      bookData?.bookDoc as { ocrPage?: (i: number, d: Document) => Promise<boolean> }
+                    )?.ocrPage?.(lastOcrSection.current, document);
+                  }}
+                >
+                  EN
+                </button>
+                <button
+                  type='button'
+                  className='btn btn-xs btn-ghost'
+                  onClick={() => {
+                    void (
+                      bookData?.bookDoc as { ocrClearCache?: () => Promise<void> }
+                    )?.ocrClearCache?.();
+                  }}
+                >
+                  {_('Clear cache')}
+                </button>
+                <button
+                  type='button'
+                  className='btn btn-xs btn-ghost'
+                  onClick={() => {
+                    const book = bookData?.bookDoc as
+                      | { ocrPage?: (i: number, d: Document) => Promise<boolean> }
+                      | undefined;
+                    void book?.ocrPage?.(lastOcrSection.current, document);
+                  }}
+                >
+                  {_('Retry')}
+                </button>
+                <button
+                  type='button'
+                  className='btn btn-xs btn-ghost px-2'
+                  onClick={() => setCapsuleOpen(false)}
+                >
+                  {_('Collapse')}
+                </button>
+              </div>
             </div>
-          ) : (
-            <button
-              type='button'
-              aria-label={_('Show OCR status')}
-              className='pointer-events-auto flex items-center gap-1.5 rounded-full border border-base-content/10 bg-base-100/90 px-2.5 py-1 text-xs text-base-content shadow-sm backdrop-blur'
-              onClick={() => setOcrExpanded(true)}
-            >
-              {ocrStatus.error ? (
-                <span className='text-error'>!</span>
-              ) : ocrStatus.progress >= 100 ? (
-                <span className='text-success'>✓</span>
-              ) : (
-                <span className='inline-block h-3 w-3 animate-spin rounded-full border-2 border-base-content/30 border-t-base-content' />
-              )}
-              <span className='font-medium'>OCR</span>
-              {ocrStatus.engine && (
-                <span className='text-base-content/60 text-[10px] tabular-nums shrink-0 whitespace-nowrap'>
-                  {ocrStatus.engine}
-                </span>
-              )}
-              <span className='text-base-content/60 tabular-nums'>{ocrStatus.progress}%</span>
-            </button>
           )}
         </div>
-      )}
-      {preparingWindow && (
-        <PreparingPages
-          start={preparingWindow.start}
-          end={preparingWindow.end}
-          readyCount={preparingWindow.readyCount}
-          windowSize={preparingWindow.windowSize}
-          engine={preparingWindow.engine}
-          onStartNow={() => startNowRef.current?.()}
-          onCancel={() => {
-            queueRef.current?.cancelAll();
-            setPreparingWindow(null);
-            setStartNowEnabled(false);
-            pagePReadyResolver.current?.();
-          }}
-          startNowEnabled={startNowEnabled}
-        />
       )}
     </>
   );
