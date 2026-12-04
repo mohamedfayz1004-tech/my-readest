@@ -50,6 +50,7 @@ export interface PaddleOcrConfig {
 }
 
 export class PaddleOcrProvider implements OCRProvider {
+  public lastBoxCount = 0;
   private detSession: OrtSession | null = null;
   private recArSession: OrtSession | null = null;
   private recEnSession: OrtSession | null = null;
@@ -118,14 +119,21 @@ export class PaddleOcrProvider implements OCRProvider {
     // NMS: deduplicate overlapping boxes (same line recognized twice)
     boxes = this.nmsBoxes(boxes);
 
-    // Sort boxes top-to-bottom; same-row boxes sort right-to-left for Arabic
+    // Merge horizontally adjacent same-row DBNet boxes into union line boxes
+    boxes = this.mergeSameRowBoxes(boxes);
+
+    // Sort merged boxes top-to-bottom; same-row boxes sort RTL for Arabic, LTR for English
     boxes.sort((a, b) => {
-      const sameRow = Math.abs(a.y0 - b.y0) < Math.min(a.y1 - a.y0, b.y1 - b.y0) * 0.5;
+      const ay = a.y0 + (a.y1 - a.y0) / 2;
+      const by = b.y0 + (b.y1 - b.y0) / 2;
+      const sameRow = Math.abs(ay - by) < Math.min(a.y1 - a.y0, b.y1 - b.y0) * 0.55;
       if (sameRow) {
         return useArabic ? b.x0 - a.x0 : a.x0 - b.x0;
       }
-      return a.y0 - b.y0;
+      return ay - by;
     });
+
+    this.lastBoxCount = boxes.length;
 
     onProgress?.({ id: 'paddleocr', status: 'recognizing text', progress: 40 });
 
@@ -134,6 +142,7 @@ export class PaddleOcrProvider implements OCRProvider {
     const dict = useArabic ? this.arDict : this.enDict;
     const inputNames = recSession.inputNames ?? [];
     const inputName = inputNames.length > 0 ? inputNames[0]! : 'x';
+    const TensorCtor = (this.ort as any).Tensor;
 
     const allWords: RecWord[] = [];
     let lineIndex = 0;
@@ -145,36 +154,11 @@ export class PaddleOcrProvider implements OCRProvider {
       const crop = this.cropLine(pixelData, box);
       if (crop.data.length === 0) continue;
 
-      // Lightweight contrast normalization for faint/gray scanned crops
+      // Soft paper-background whitening + crisp ink contrast
       this.normalizeContrast(crop.data, crop.width, crop.height);
 
-      // Preprocess for recognition (height = 48, dynamic width to avoid squishing long lines)
-      const recW = Math.max(REC_INPUT_WIDTH, Math.ceil((crop.width / crop.height) * REC_INPUT_HEIGHT));
-      const recInput = this.preprocessRec(crop.data, crop.width, crop.height, recW);
-      const TensorCtor = (this.ort as any).Tensor;
-      const recTensor = new TensorCtor('float32', recInput, [1, 3, REC_INPUT_HEIGHT, recW]);
-
-      let recOutput: any;
-      try {
-        recOutput = await recSession.run({ [inputName]: recTensor });
-      } catch (runError) {
-        console.warn('PaddleOCR: rec session.run failed', (runError as Error).stack);
-        continue;
-      }
-      const outputKey = Object.keys(recOutput)[0]!;
-      const outputTensor = recOutput[outputKey];
-      if (!outputTensor) continue;
-      const output = (outputTensor as any).data ?? outputTensor;
-      if (!output) continue;
-
-      // Output shape: [1, T, C] - get dims from tensor
-      const dims = (outputTensor as any).dims as number[] | undefined;
-      if (!dims || dims.length < 3) continue;
-      const T = dims[1]!;
-      const C = dims[2]!;
-
-      // CTC greedy decode
-      const decoded = this.ctcDecode(output as Float32Array, T, C, dict);
+      // Per-line recognition with tiling for very wide lines (recW > 1600)
+      const decoded = await this.recognizeLine(crop, recSession, inputName, dict, TensorCtor);
       let lineText = decoded.text;
       const confidence = decoded.confidence;
 
@@ -426,25 +410,36 @@ export class PaddleOcrProvider implements OCRProvider {
     return this.resizeBilinear(src, srcW, srcH, dstW, dstH);
   }
 
-  // Lightweight contrast normalization: stretch luminance to [0,255] with a
-  // floor so faint/gray scanned crops don't get drowned in noise.
+  // Soft paper-background whitening + crisp ink contrast:
+  //   - bright paper pixels (> 195 or top ~25% luminance) → pure white 255
+  //   - darker ink pixels stretched smoothly toward 0 black
+  //   - anti-aliased transitions preserved (NOT jagged 1-bit noise)
   private normalizeContrast(data: Uint8ClampedArray, w: number, h: number): void {
     let minL = 255, maxL = 0;
-    for (let i = 0; i < w * h * 4; i += 4) {
-      const l = (data[i]! + data[i + 1]! + data[i + 2]!) / 3;
+    const lum: number[] = new Array(w * h);
+    for (let i = 0; i < w * h; i++) {
+      const l = (data[i * 4]! + data[i * 4 + 1]! + data[i * 4 + 2]!) / 3;
+      lum[i] = l;
       if (l < minL) minL = l;
       if (l > maxL) maxL = l;
     }
-    const range = maxL - minL;
-    if (range < 8) return; // near-uniform: skip to avoid amplifying noise
-    const scale = 255 / range;
-    for (let i = 0; i < w * h * 4; i += 4) {
-      const l = (data[i]! + data[i + 1]! + data[i + 2]!) / 3;
-      const n = Math.min(255, Math.max(0, (l - minL) * scale));
-      const boost = n / Math.max(1, l);
-      data[i] = Math.min(255, Math.max(0, data[i]! * boost))!;
-      data[i + 1] = Math.min(255, Math.max(0, data[i + 1]! * boost))!;
-      data[i + 2] = Math.min(255, Math.max(0, data[i + 2]! * boost))!;
+
+    // Paper threshold: > 195 or top ~25% of luminance range
+    const paperThreshold = Math.max(195, minL + (maxL - minL) * 0.75);
+    const inkRange = Math.max(1, paperThreshold - minL);
+
+    for (let i = 0; i < w * h; i++) {
+      const l = lum[i]!;
+      let val: number;
+      if (l > paperThreshold) {
+        val = 255; // pure white paper
+      } else {
+        // Stretch ink toward black smoothly
+        val = Math.round(((l - minL) / inkRange) * 255);
+      }
+      data[i * 4] = val;
+      data[i * 4 + 1] = val;
+      data[i * 4 + 2] = val;
     }
   }
 
@@ -615,6 +610,153 @@ export class PaddleOcrProvider implements OCRProvider {
       if (!dup) kept.push(box);
     }
     return kept;
+  }
+
+  // Merge horizontally adjacent same-row DBNet boxes into union line boxes.
+  // Pre-sorts by y then x so same-row boxes are adjacent. Merges when gap < max(H) * 1.5.
+  private mergeSameRowBoxes(boxes: LineBox[]): LineBox[] {
+    const sorted = [...boxes].sort((a, b) => {
+      const ay = a.y0 + (a.y1 - a.y0) / 2;
+      const by = b.y0 + (b.y1 - b.y0) / 2;
+      const sameRow = Math.abs(ay - by) < Math.min(a.y1 - a.y0, b.y1 - b.y0) * 0.55;
+      if (sameRow) return a.x0 - b.x0;
+      return ay - by;
+    });
+
+    const merged: LineBox[] = [];
+    let i = 0;
+    while (i < sorted.length) {
+      let current = sorted[i]!;
+      i++;
+      while (i < sorted.length) {
+        const next = sorted[i]!;
+        const cy = current.y0 + (current.y1 - current.y0) / 2;
+        const ny = next.y0 + (next.y1 - next.y0) / 2;
+        const sameRow = Math.abs(cy - ny) < Math.min(current.y1 - current.y0, next.y1 - next.y0) * 0.55;
+        if (!sameRow) break;
+        const gap = next.x0 - current.x1;
+        if (gap >= 0 && gap < Math.max(current.y1 - current.y0, next.y1 - next.y0) * 1.5) {
+          current = {
+            x0: Math.min(current.x0, next.x0),
+            y0: Math.min(current.y0, next.y0),
+            x1: Math.max(current.x1, next.x1),
+            y1: Math.max(current.y1, next.y1),
+            score: Math.max(current.score, next.score),
+          };
+          i++;
+        } else {
+          break;
+        }
+      }
+      merged.push(current);
+    }
+    return merged;
+  }
+
+  // Per-line recognition with horizontal tiling for very wide lines (recW > 1600).
+  // Tiles overlap slightly so Arabic ligatures at tile boundaries aren't split.
+  private async recognizeLine(
+    crop: { data: Uint8ClampedArray; width: number; height: number },
+    recSession: OrtSession,
+    inputName: string,
+    dict: string[],
+    TensorCtor: any,
+  ): Promise<{ text: string; confidence: number }> {
+    const recW = Math.max(REC_INPUT_WIDTH, Math.ceil((crop.width / crop.height) * REC_INPUT_HEIGHT));
+
+    if (recW <= 1600) {
+      return this.runRecInference(crop, recW, recSession, inputName, dict, TensorCtor);
+    }
+
+    // Tile horizontally with 10% overlap and stitch results
+    const tileW = 1600;
+    const overlap = Math.round(tileW * 0.1);
+    let xOffset = 0;
+    let lineText = '';
+    let peakSum = 0;
+    let peakCount = 0;
+
+    while (xOffset < crop.width) {
+      const tileWidth = Math.min(tileW, crop.width - xOffset);
+      const tile = this.cropTile(crop.data, crop.width, crop.height, xOffset, 0, tileWidth, crop.height);
+      const tileRecW = Math.max(REC_INPUT_WIDTH, Math.ceil((tileWidth / crop.height) * REC_INPUT_HEIGHT));
+      const decoded = await this.runRecInference(tile, tileRecW, recSession, inputName, dict, TensorCtor);
+
+      if (lineText === '') {
+        lineText = decoded.text;
+      } else {
+        lineText += ' ' + decoded.text;
+      }
+      const wordCount = Math.max(1, decoded.text.split(/\s+/).length);
+      peakSum += decoded.confidence * wordCount;
+      peakCount += wordCount;
+
+      xOffset += tileWidth - overlap;
+      if (xOffset >= crop.width) break;
+    }
+
+    const confidence = peakCount > 0 ? peakSum / peakCount : 0;
+    return { text: lineText, confidence };
+  }
+
+  // Single rec inference on a preprocessed crop
+  private async runRecInference(
+    crop: { data: Uint8ClampedArray; width: number; height: number },
+    recW: number,
+    recSession: OrtSession,
+    inputName: string,
+    dict: string[],
+    TensorCtor: any,
+  ): Promise<{ text: string; confidence: number }> {
+    const recInput = this.preprocessRec(crop.data, crop.width, crop.height, recW);
+    const recTensor = new TensorCtor('float32', recInput, [1, 3, REC_INPUT_HEIGHT, recW]);
+    let recOutput: any;
+    try {
+      recOutput = await recSession.run({ [inputName]: recTensor });
+    } catch (runError) {
+      console.warn('PaddleOCR: rec session.run failed', (runError as Error).stack);
+      return { text: '', confidence: 0 };
+    }
+    const outputKey = Object.keys(recOutput)[0]!;
+    const outputTensor = recOutput[outputKey];
+    if (!outputTensor) return { text: '', confidence: 0 };
+    const output = (outputTensor as any).data ?? outputTensor;
+    if (!output) return { text: '', confidence: 0 };
+    const dims = (outputTensor as any).dims as number[] | undefined;
+    if (!dims || dims.length < 3) return { text: '', confidence: 0 };
+    const T = dims[1]!;
+    const C = dims[2]!;
+    return this.ctcDecode(output as Float32Array, T, C, dict);
+  }
+
+  // Extract a sub-rectangle from a crop (no padding)
+  private cropTile(
+    data: Uint8ClampedArray,
+    srcW: number,
+    srcH: number,
+    x0: number,
+    y0: number,
+    w: number,
+    h: number,
+  ): { data: Uint8ClampedArray; width: number; height: number } {
+    const crop = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      const srcY = y0 + y;
+      if (srcY < 0 || srcY >= srcH) continue;
+      const baseSrc = (srcY * srcW + x0) * 4;
+      const baseDst = (y * w) * 4;
+      for (let x = 0; x < w; x++) {
+        const srcX = x0 + x;
+        if (srcX < 0 || srcX >= srcW) continue;
+        const s = baseSrc + x * 4;
+        const d = baseDst + x * 4;
+        crop[d] = data[s]!;
+        crop[d + 1] = data[s + 1]!;
+        crop[d + 2] = data[s + 2]!;
+        crop[d + 3] = data[s + 3]!;
+      }
+    }
+    return { data: crop, width: w, height: h };
   }
 
   // ========================================================================
