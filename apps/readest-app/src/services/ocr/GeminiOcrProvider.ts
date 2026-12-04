@@ -86,6 +86,7 @@ export class GeminiOcrProvider implements OCRProvider {
           generationConfig: {
             temperature: 0,
             maxOutputTokens: 8192,
+            responseMimeType: 'application/json',
           },
         }),
         signal: controller.signal,

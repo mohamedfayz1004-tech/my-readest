@@ -34,7 +34,23 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
   const geminiKey = settings.ocrGeminiApiKey ?? '';
   const openRouterKey = settings.ocrOpenRouterApiKey ?? '';
   const openRouterModel = settings.ocrOpenRouterModel ?? 'google/gemma-3-27b-it:free';
+  const openRouterBaseUrl = settings.ocrOpenRouterBaseUrl ?? 'https://openrouter.ai/api/v1/chat/completions';
   const readTablesDiagrams = settings.ocrReadTablesDiagrams ?? true;
+
+  const presetProviders: { label: string; url: string; model: string }[] = [
+    { label: 'OpenRouter', url: 'https://openrouter.ai/api/v1/chat/completions', model: 'openrouter/auto' },
+    { label: 'Groq', url: 'https://api.groq.com/openai/v1/chat/completions', model: 'meta-llama/llama-4-scout-17b-16e-instruct' },
+    { label: 'Mistral', url: 'https://api.mistral.ai/v1/chat/completions', model: 'pixtral-12b-2409' },
+  ];
+
+  const handlePresetSelect = useCallback(
+    (url: string, model: string) => {
+      const updated = { ...settings, ocrOpenRouterBaseUrl: url, ocrOpenRouterModel: model };
+      setSettings(updated);
+      void saveSettings(envConfig, updated);
+    },
+    [settings, envConfig, saveSettings],
+  );
 
   const persist = useCallback(
     async (updated: SystemSettings) => {
@@ -118,7 +134,7 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
     setOpenRouterTestStatus('idle');
     setOpenRouterTestMessage('');
     try {
-      const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      const response = await fetch(openRouterBaseUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -209,6 +225,24 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
             </span>
           </div>
 
+          {/* OpenRouter / Groq / Mistral base URL presets */}
+          <div className='flex flex-col gap-2 p-4 border border-base-300 rounded-lg bg-base-200/50'>
+            <span className='text-base-content/70'>{_('OpenAI-Compatible Vision Endpoint')}</span>
+            <div className='flex flex-wrap gap-2'>
+              {presetProviders.map((p) => (
+                <button
+                  key={p.label}
+                  type='button'
+                  onClick={() => void handlePresetSelect(p.url, p.model)}
+                  className='btn btn-xs btn-ghost text-base-content/80 hover:text-base-content shrink-0'
+                  aria-label={_('Use {label}', { label: p.label })}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* OpenRouter API Key */}
           <div className='flex flex-col gap-2 p-4 border border-base-300 rounded-lg bg-base-200/50'>
             <div className='flex items-center justify-between'>
@@ -245,6 +279,26 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
             />
             <span className='text-xs text-base-content/50'>
               {_('Stored locally only. Never hardcoded.')}
+            </span>
+          </div>
+
+          {/* OpenAI-Compatible Base URL */}
+          <div className='flex flex-col gap-2 p-4 border border-base-300 rounded-lg bg-base-200/50'>
+            <span className='text-base-content/70'>{_('Base URL')}</span>
+            <input
+              type='text'
+              value={openRouterBaseUrl}
+              onChange={(e) => {
+                const updated = { ...settings, ocrOpenRouterBaseUrl: e.target.value };
+                setSettings(updated);
+                void saveSettings(envConfig, updated);
+              }}
+              placeholder='https://openrouter.ai/api/v1/chat/completions'
+              className='input input-bordered w-full bg-base-100 text-base-content'
+              autoComplete='off'
+            />
+            <span className='text-xs text-base-content/50'>
+              {_('OpenAI-compatible /chat/completions endpoint. Presets above set URL + model together.')}
             </span>
           </div>
 

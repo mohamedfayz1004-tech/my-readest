@@ -724,6 +724,7 @@ export interface SystemSettings {
   ocrGeminiApiKey?: string;
   ocrGeminiModel?: string;
   ocrOpenRouterApiKey?: string;
+  ocrOpenRouterBaseUrl?: string;
   ocrOpenRouterModel?: string;
   ocrReadTablesDiagrams?: boolean;
 }

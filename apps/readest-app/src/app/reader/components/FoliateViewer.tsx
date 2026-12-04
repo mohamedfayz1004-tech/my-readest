@@ -449,6 +449,7 @@ const FoliateViewer: React.FC<{
       geminiApiKey: settings.ocrGeminiApiKey,
       geminiModel: settings.ocrGeminiModel,
       openRouterApiKey: settings.ocrOpenRouterApiKey,
+      openRouterBaseUrl: settings.ocrOpenRouterBaseUrl,
       openRouterModel: settings.ocrOpenRouterModel,
       includeTableDiagramNarration: settings.ocrReadTablesDiagrams,
     });
