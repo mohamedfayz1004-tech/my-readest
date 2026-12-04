@@ -25,7 +25,7 @@ const REC_INPUT_WIDTH = 320;
 // DBNet max edge: longest side ≤ 960, dimensions rounded to multiple of 32
 const DET_MAX_EDGE = 960;
 const DET_THRESH = 0.03;
-const DET_BOX_MIN_AREA = 8;
+const DET_BOX_MIN_AREA = 100;
 
 type OrtSession = any;
 
@@ -126,7 +126,7 @@ export class PaddleOcrProvider implements OCRProvider {
     boxes.sort((a, b) => {
       const ay = a.y0 + (a.y1 - a.y0) / 2;
       const by = b.y0 + (b.y1 - b.y0) / 2;
-      const sameRow = Math.abs(ay - by) < Math.min(a.y1 - a.y0, b.y1 - b.y0) * 0.55;
+      const sameRow = Math.abs(ay - by) < Math.min(a.y1 - a.y0, b.y1 - b.y0) * 1.0;
       if (sameRow) {
         return useArabic ? b.x0 - a.x0 : a.x0 - b.x0;
       }
@@ -150,15 +150,14 @@ export class PaddleOcrProvider implements OCRProvider {
     for (const box of boxes) {
       if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
 
-      // Crop line from original image
       const crop = this.cropLine(pixelData, box);
       if (crop.data.length === 0) continue;
 
-      // Soft paper-background whitening + crisp ink contrast
       this.normalizeContrast(crop.data, crop.width, crop.height);
 
-      // Per-line recognition with tiling for very wide lines (recW > 1600)
       const decoded = await this.recognizeLine(crop, recSession, inputName, dict, TensorCtor);
+
+      // Per-line recognition with tiling for very wide lines (recW > 1600)
       let lineText = decoded.text;
       const confidence = decoded.confidence;
 
@@ -618,7 +617,7 @@ export class PaddleOcrProvider implements OCRProvider {
     const sorted = [...boxes].sort((a, b) => {
       const ay = a.y0 + (a.y1 - a.y0) / 2;
       const by = b.y0 + (b.y1 - b.y0) / 2;
-      const sameRow = Math.abs(ay - by) < Math.min(a.y1 - a.y0, b.y1 - b.y0) * 0.55;
+      const sameRow = Math.abs(ay - by) < Math.min(a.y1 - a.y0, b.y1 - b.y0) * 1.0;
       if (sameRow) return a.x0 - b.x0;
       return ay - by;
     });
@@ -632,10 +631,10 @@ export class PaddleOcrProvider implements OCRProvider {
         const next = sorted[i]!;
         const cy = current.y0 + (current.y1 - current.y0) / 2;
         const ny = next.y0 + (next.y1 - next.y0) / 2;
-        const sameRow = Math.abs(cy - ny) < Math.min(current.y1 - current.y0, next.y1 - next.y0) * 0.55;
+        const sameRow = Math.abs(cy - ny) < Math.min(current.y1 - current.y0, next.y1 - next.y0) * 1.0;
         if (!sameRow) break;
         const gap = next.x0 - current.x1;
-        if (gap >= 0 && gap < Math.max(current.y1 - current.y0, next.y1 - next.y0) * 1.5) {
+        if (gap >= 0 && gap < Math.max(current.y1 - current.y0, next.y1 - next.y0) * 3.0) {
           current = {
             x0: Math.min(current.x0, next.x0),
             y0: Math.min(current.y0, next.y0),
@@ -691,7 +690,9 @@ export class PaddleOcrProvider implements OCRProvider {
       peakSum += decoded.confidence * wordCount;
       peakCount += wordCount;
 
-      xOffset += tileWidth - overlap;
+      const newXOffset = xOffset + tileWidth - overlap;
+      if (newXOffset <= xOffset) break; // Tile too small for overlap: stop
+      xOffset = newXOffset;
       if (xOffset >= crop.width) break;
     }
 
