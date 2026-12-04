@@ -238,7 +238,7 @@ export class PaddleOcrProvider implements OCRProvider {
       languages,
       width: input.width,
       height: input.height,
-      ocrVersion: 'paddleocr-onnx',
+      ocrVersion: 'paddleocr-onnx-v5',
     };
 
     onProgress?.({ id: 'paddleocr', status: 'done', progress: 100 });
