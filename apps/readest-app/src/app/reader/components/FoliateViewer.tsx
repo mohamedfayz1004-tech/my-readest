@@ -49,6 +49,7 @@ import { HybridOcrService } from '@/services/ocr/HybridOcrService';
 import { OCRCache } from '@/services/ocr/indexedDBCache';
 import { OCRQueue } from '@/services/ocr/OCRQueue';
 import { collectTextItemsFromPage, injectOCRSpans } from '@/services/ocr/textLayer';
+import { PreparingPages } from './PreparingPages';
 import { useEinkMode } from '@/hooks/useEinkMode';
 import { bookOrbitProgressProvider } from '../hooks/bookOrbitProgressProvider';
 import { grimmoryProgressProvider } from '../hooks/grimmoryProgressProvider';
@@ -256,6 +257,7 @@ const FoliateViewer: React.FC<{
   } | null>(null);
   const lastOcrSection = useRef(0);
   const ocrReadyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const queueRef = useRef<OCRQueue | null>(null);
   const [ocrCacheInfo, setOcrCacheInfo] = useState<{ pages: number; bytes: number } | null>(null);
   const [ocrLang, setOcrLang] = useState<'ar' | 'en' | null>(null);
   // The pill starts expanded while the engine works, then collapses to a
@@ -263,6 +265,20 @@ const FoliateViewer: React.FC<{
   // the text. Tapping the chip re-opens the controls.
   const [ocrExpanded, setOcrExpanded] = useState(true);
   const ocrVisible = ocrStatus !== null;
+
+  // Sliding-window pre-playback gate for scanned PDFs.
+  // When the user jumps to page P, we buffer pages P..P+9 before TTS starts.
+  const [preparingWindow, setPreparingWindow] = useState<{
+    start: number;
+    end: number;
+    readyCount: number;
+    windowSize: number;
+    engine?: 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract';
+  } | null>(null);
+  const preparingReadyPages = useRef<Set<number>>(new Set());
+  const pagePReadyResolver = useRef<(() => void) | null>(null);
+  const startNowRef = useRef<(() => void) | null>(null);
+  const [startNowEnabled, setStartNowEnabled] = useState(false);
   useEffect(() => {
     if (!ocrStatus) return;
     const settled =
@@ -378,6 +394,7 @@ const FoliateViewer: React.FC<{
       includeTableDiagramNarration: settings.ocrReadTablesDiagrams,
     });
     const queue = new OCRQueue();
+    queueRef.current = queue;
     const marginaliaOptions = {
       skipMarginalia:
         (viewSettings as { ocrSkipMarginalia?: boolean } | undefined)?.ocrSkipMarginalia !== false,
@@ -514,14 +531,32 @@ const FoliateViewer: React.FC<{
       );
     };
     book.ocrPage = async (sectionIndex, doc) => {
+      // Cancel stale background OCR tasks from the previous page region.
+      queueRef.current?.cancelAll();
+
       current.abort();
       current = new AbortController();
       const signal = current.signal;
       (doc as { __ocrSectionIndex?: number }).__ocrSectionIndex = sectionIndex;
       lastOcrSection.current = sectionIndex;
       if (ocrReadyTimer.current) clearTimeout(ocrReadyTimer.current);
-      setOcrStatus({ text: 'Loading OCR engine…', error: false, progress: 0 });
-      const cached = await cache.get(bookKey, sectionIndex + 1);
+
+      const pageNumber = sectionIndex + 1;
+      const totalPages = bookData?.bookDoc?.sections?.length ?? 0;
+      const start = pageNumber;
+      const end = Math.min(totalPages, start + 9);
+      const windowSize = end - start + 1;
+      const minReady = Math.min(5, windowSize);
+
+      // Clear previous preparing state.
+      setPreparingWindow(null);
+      preparingReadyPages.current.clear();
+      pagePReadyResolver.current = null;
+      startNowRef.current = null;
+      setStartNowEnabled(false);
+
+      // Fast path: page P already cached → inject immediately, 0ms delay.
+      const cached = await cache.get(bookKey, pageNumber);
       if (cached) {
         const cachedEngine = (cached.result?.ocrVersion?.split(':')[0] ??
           undefined) as
@@ -545,39 +580,112 @@ const FoliateViewer: React.FC<{
           marginaliaOptions,
         );
       }
-      return new Promise<boolean>((resolve) => {
-        queue.add({
-          id: `page-${sectionIndex}`,
-          priority: 0,
+
+      // Count how many pages in the sliding window are already cached.
+      let cachedInWindow = 0;
+      for (let p = start; p <= end; p++) {
+        if (await cache.get(bookKey, p)) cachedInWindow++;
+      }
+
+      const showOverlay = cachedInWindow < minReady;
+      if (showOverlay) {
+        setPreparingWindow({ start, end, readyCount: cachedInWindow, windowSize, engine: undefined });
+      }
+
+      // Resolves when page P has been OCR'd and its spans injected into `doc`.
+      const pagePReady = new Promise<void>((resolve) => {
+        pagePReadyResolver.current = resolve;
+      });
+
+      // Queue uncached pages in the window at high priority (skipping cached).
+      // Page P uses priority 0 (immediate); the rest use priority 1 (preload).
+      for (let p = start; p <= end; p++) {
+        if (await cache.get(bookKey, p)) continue;
+        const isPageP = p === pageNumber;
+        queueRef.current!.add({
+          id: `window-${p}`,
+          priority: isPageP ? 0 : 1,
           run: async () => {
+            // Double-check: may have been filled by another task.
+            if (await cache.get(bookKey, p)) return;
             try {
-              const result = await render(sectionIndex, doc, signal);
-              if (result?.ok) preload(sectionIndex);
-              setOcrStatus({
-                text: result?.ok ? 'Ready' : 'OCR: no text layer',
-                error: false,
-                progress: result?.ok ? 100 : 0,
-                engine: result?.engine,
-                fallbackReason: result?.fallbackReason,
-              });
-              if (result?.ok) {
-                setOcrExpanded(false);
+              if (isPageP) {
+                // Page P: render into the current doc and inject spans.
+                const result = await render(sectionIndex, doc, signal);
+                if (result?.ok) {
+                  setPreparingWindow((prev) =>
+                    prev ? { ...prev, engine: result.engine } : prev,
+                  );
+                }
+              } else {
+                // Other pages: cache only, no doc injection.
+                await recognizePDFPage({
+                  doc: pdfDoc as never,
+                  pageNumber: p,
+                  textItems: [],
+                  expectedScripts: scriptsFor(),
+                  provider,
+                  signal: new AbortController().signal,
+                  cache: {
+                    get: async (_bookHash: string, _page: number) => {
+                      const entry = await cache.get(_bookHash, _page);
+                      return entry?.result;
+                    },
+                    set: async (_bookHash: string, _page: number, value: unknown) => {
+                      await cache.set(_bookHash, _page, value as unknown as Parameters<typeof cache.set>[2]);
+                    },
+                  } as any,
+                  bookHash: bookKey,
+                });
               }
-              resolve(!!result?.ok);
-            } catch (error) {
-              const message = error instanceof Error ? error.message : String(error);
-              setOcrStatus({
-                text: `OCR error: ${message.slice(0, 80)}`,
-                error: true,
-                progress: 0,
-                engine: undefined,
-                fallbackReason: undefined,
-              });
-              resolve(false);
-            }
+
+              preparingReadyPages.current.add(p);
+              setPreparingWindow((prev) =>
+                prev ? { ...prev, readyCount: preparingReadyPages.current.size } : prev,
+              );
+
+              // Page P ready → enable Start Now (if overlay is showing).
+              if (isPageP) {
+                setStartNowEnabled(true);
+                // Resolve immediately if no overlay (enough of window cached).
+                if (!showOverlay) pagePReadyResolver.current?.();
+              }
+
+              // Window complete → close overlay, auto-start reading, continue preloading.
+              const needed = windowSize - cachedInWindow;
+              if (preparingReadyPages.current.size >= needed) {
+                setPreparingWindow(null);
+                setStartNowEnabled(false);
+                preparingReadyPages.current.clear();
+                preload(end);
+                // Auto-resolve page P promise so reading begins.
+                if (showOverlay) pagePReadyResolver.current?.();
+              }
+            } catch {}
           },
         });
-      });
+      }
+
+      if (showOverlay) {
+        // Start Now tapped by user → start reading page P immediately.
+        startNowRef.current = () => {
+          setStartNowEnabled(false);
+          pagePReadyResolver.current?.();
+        };
+        return pagePReady.then(async () => {
+          const entry = await cache.get(bookKey, pageNumber);
+          const engine = entry?.result?.ocrVersion
+            ?.split(':')[0] as
+            | 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract'
+            | undefined;
+          setOcrStatus({ text: 'Ready', error: false, progress: 100, engine });
+          setOcrExpanded(false);
+          return true;
+        });
+      }
+
+      // Page P not cached but enough of the window is cached: wait for page P only.
+      return pagePReady.then(() => true);
     };
     const total = bookData?.bookDoc?.sections?.length ?? 0;
     book.ocrStartBook = async () => {
@@ -2403,6 +2511,23 @@ const FoliateViewer: React.FC<{
             </button>
           )}
         </div>
+      )}
+      {preparingWindow && (
+        <PreparingPages
+          start={preparingWindow.start}
+          end={preparingWindow.end}
+          readyCount={preparingWindow.readyCount}
+          windowSize={preparingWindow.windowSize}
+          engine={preparingWindow.engine}
+          onStartNow={() => startNowRef.current?.()}
+          onCancel={() => {
+            queueRef.current?.cancelAll();
+            setPreparingWindow(null);
+            setStartNowEnabled(false);
+            pagePReadyResolver.current?.();
+          }}
+          startNowEnabled={startNowEnabled}
+        />
       )}
     </>
   );

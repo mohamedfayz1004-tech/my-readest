@@ -1,5 +1,7 @@
 // Strictly one OCR worker. Priority 0 preempts the current page; priority 1 is
 // look-ahead preload; priority 2 is the optional whole-book background scan.
+//
+// Tasks can be cancelled individually (stale window) or all-at-once (page jump).
 
 export type OCRTask = {
   id: string;
@@ -25,6 +27,16 @@ export class OCRQueue {
       this.#tasks.sort((a, b) => a.priority - b.priority);
     }
     void this.#pump();
+  }
+
+  /** Remove a single pending task by id (e.g. a stale preload from a previous window). */
+  cancel(id: string): void {
+    this.#tasks = this.#tasks.filter((t) => t.id !== id);
+  }
+
+  /** Cancel every pending task (e.g. user jumped to a new page region). */
+  cancelAll(): void {
+    this.#tasks = [];
   }
 
   pause(): void {
