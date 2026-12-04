@@ -72,6 +72,18 @@ export class PaddleOcrProvider implements OCRProvider {
       throw new Error('PaddleOCR: ONNX sessions not initialized');
     }
 
+    try {
+      return await this.recognizePageInner(input, onProgress);
+    } catch (error) {
+      console.warn('PaddleOCR: recognizePage failed', (error as Error).stack);
+      throw error;
+    }
+  }
+
+  private async recognizePageInner(
+    input: OCRPageInput,
+    onProgress?: (progress: OCRProgress) => void,
+  ): Promise<OCRPageResult> {
     onProgress?.({ id: 'paddleocr', status: 'recognizing text', progress: 10 });
 
     const languages = input.languages ?? ['eng'];
@@ -129,18 +141,27 @@ export class PaddleOcrProvider implements OCRProvider {
       const TensorCtor = (this.ort as any).Tensor;
       const recTensor = new TensorCtor('float32', recInput, [1, 3, REC_INPUT_HEIGHT, REC_INPUT_WIDTH]);
 
-      const recOutput = await recSession.run({ [inputName]: recTensor });
+      let recOutput: any;
+      try {
+        recOutput = await recSession.run({ [inputName]: recTensor });
+      } catch (runError) {
+        console.warn('PaddleOCR: rec session.run failed', (runError as Error).stack);
+        continue;
+      }
       const outputKey = Object.keys(recOutput)[0]!;
       const outputTensor = recOutput[outputKey];
+      if (!outputTensor) continue;
       const output = (outputTensor as any).data ?? outputTensor;
+      if (!output) continue;
 
       // Output shape: [1, T, C] - get dims from tensor
-      const dims = (outputTensor as any).dims as number[];
+      const dims = (outputTensor as any).dims as number[] | undefined;
+      if (!dims || dims.length < 3) continue;
       const T = dims[1]!;
       const C = dims[2]!;
 
       // CTC greedy decode
-      const lineText = this.ctcDecode(output, T, C, dict);
+      const lineText = this.ctcDecode(output as Float32Array, T, C, dict);
       if (!lineText.trim()) continue;
 
       // Split line into words with proportional bboxes
@@ -359,11 +380,13 @@ export class PaddleOcrProvider implements OCRProvider {
     }
 
     // Run det session
-    const inputName = this.detSession!.inputNames[0]!;
+    const detInputNames = this.detSession!.inputNames ?? [];
+    const inputName = detInputNames.length > 0 ? detInputNames[0]! : 'x';
     const TensorCtor = (this.ort as any).Tensor;
     const detTensor = new TensorCtor('float32', tensor, [1, 3, resizedH, resizedW]);
     const results = await this.detSession!.run({ [inputName]: detTensor });
-    const outputName = this.detSession!.outputNames[0]!;
+    const detOutputNames = this.detSession!.outputNames ?? [];
+    const outputName = detOutputNames.length > 0 ? detOutputNames[0]! : 'fetch_name_0';
     const probMapRaw = results[outputName] as any;
     const probMap = probMapRaw.data ?? probMapRaw;
     // Output shape: [1, 1, resizedH, resizedW]
@@ -515,13 +538,18 @@ export class PaddleOcrProvider implements OCRProvider {
     const blank = 0;
     let result = '';
     let prevIdx = -1;
+    const len = output.length;
 
     for (let t = 0; t < T; t++) {
+      const rowStart = t * C;
+      if (rowStart >= len) break;
       // Find argmax for this timestep
       let maxIdx = 0;
       let maxVal = -Infinity;
       for (let c = 0; c < C; c++) {
-        const val = output[t * C + c]!;
+        const idx = rowStart + c;
+        if (idx >= len) break;
+        const val = output[idx]!;
         if (val > maxVal) {
           maxVal = val;
           maxIdx = c;

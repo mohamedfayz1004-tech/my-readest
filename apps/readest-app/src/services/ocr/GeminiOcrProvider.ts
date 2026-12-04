@@ -8,7 +8,7 @@ import type { OCRLanguage, OCRDirection, OCRPageInput, OCRPageResult, OCRProgres
 import { buildOnlineOcrPrompt } from './onlineOcrPrompt';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
-const GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_MODEL = 'gemini-3.8-flash';
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 const REQUEST_TIMEOUT_MS = 60_000;
 
@@ -55,7 +55,7 @@ export class GeminiOcrProvider implements OCRProvider {
     }
 
     const imageData = await this.canvasToDataUrl(input.image, input.width, input.height);
-    const apiKey = this.config.apiKey;
+    const apiKey = this.config.apiKey.trim();
     if (!apiKey) throw new Error('Gemini API key not configured');
     const url = `${this.config.baseUrl ?? GEMINI_API_BASE}/models/${model}:generateContent?key=${apiKey}`;
 
@@ -103,7 +103,13 @@ export class GeminiOcrProvider implements OCRProvider {
       }
       if (!response.ok) {
         const body = await response.text();
-        const detail = body.slice(0, 160);
+        let detail = body;
+        try {
+          const json = JSON.parse(body);
+          detail = JSON.stringify(json, null, 2);
+        } catch {
+          // not JSON, use raw body
+        }
         throw new Error(`Gemini error (${response.status}): ${detail}`);
       }
 

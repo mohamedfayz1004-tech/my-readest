@@ -48,13 +48,13 @@ export class OpenRouterOcrProvider implements OCRProvider {
     onProgress?: (progress: OCRProgress) => void,
   ): Promise<OCRPageResult> {
     if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
-    const model = this.config.model ?? 'google/gemma-3-27b-it:free';
+    const model = this.config.model ?? 'openrouter/auto';
     if (this.isInCooldown(model)) {
       throw new Error(`OpenRouter provider in cooldown until ${new Date(this.cooldowns.get(model)!.until).toISOString()}`);
     }
 
     const imageData = await this.canvasToDataUrl(input.image, input.width, input.height);
-    const apiKey = this.config.apiKey;
+    const apiKey = this.config.apiKey.trim();
     if (!apiKey) throw new Error('OpenRouter API key not configured');
 
     const url = `${this.config.baseUrl ?? OPENROUTER_API_BASE}/chat/completions`;
@@ -75,9 +75,9 @@ export class OpenRouterOcrProvider implements OCRProvider {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.config.apiKey}`,
-          'HTTP-Referer': 'https://readest.app',
-          'X-Title': 'Readest',
+          Authorization: `Bearer ${apiKey}`,
+          'HTTP-Referer': 'https://winner-reader.app',
+          'X-Title': 'Winner Reader',
         },
         body: JSON.stringify({
           model,
@@ -107,7 +107,15 @@ export class OpenRouterOcrProvider implements OCRProvider {
         throw new Error('OpenRouter unauthorized (401) — check API key');
       }
       if (!response.ok) {
-        throw new Error(`OpenRouter error (${response.status})`);
+        const body = await response.text();
+        let detail = body;
+        try {
+          const json = JSON.parse(body);
+          detail = JSON.stringify(json, null, 2);
+        } catch {
+          // not JSON, use raw body
+        }
+        throw new Error(`OpenRouter error (${response.status}): ${detail}`);
       }
 
       const data = await response.json();
@@ -184,7 +192,7 @@ export class OpenRouterOcrProvider implements OCRProvider {
       languages,
       width,
       height,
-      ocrVersion: `openrouter-${this.config.model ?? 'google/gemma-3-27b-it:free'}`,
+      ocrVersion: `openrouter-${this.config.model ?? 'openrouter/auto'}`,
     };
   }
 }
