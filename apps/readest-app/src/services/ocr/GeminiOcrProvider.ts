@@ -5,24 +5,12 @@
 // recording a 5-minute cooldown on 429 so batch pages don't stall retrying.
 
 import type { OCRLanguage, OCRDirection, OCRPageInput, OCRPageResult, OCRProgress, OCRProvider, OCRScript } from './types';
+import { buildOnlineOcrPrompt } from './onlineOcrPrompt';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const GEMINI_MODEL = 'gemini-2.5-flash';
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 const REQUEST_TIMEOUT_MS = 60_000;
-
-const VERBATIM_PROMPT = `You are a high-accuracy OCR engine. Transcribe ALL visible body text from this page image exactly as it appears, preserving natural reading order (right-to-left for Arabic, left-to-right for English).
-
-STRICT RULES:
-1. Output ONLY the plain text content — no markdown, no code blocks, no commentary, no labels.
-2. Preserve paragraphs with blank lines between them.
-3. Skip headers, footers, page numbers, and decorative borders.
-4. Preserve word spacing exactly — do not merge or split words.
-5. For Arabic: maintain RTL logical reading order, do not reverse characters.
-6. For English: maintain LTR reading order.
-7. Do not translate, summarize, or interpret — only transcribe verbatim.
-
-Transcribe the page text now:`;
 
 interface CooldownRecord {
   until: number;
@@ -32,6 +20,7 @@ export interface GeminiOcrConfig {
   apiKey: string;
   model?: string;
   baseUrl?: string;
+  includeTableDiagramNarration?: boolean;
 }
 
 export class GeminiOcrProvider implements OCRProvider {
@@ -70,6 +59,11 @@ export class GeminiOcrProvider implements OCRProvider {
     if (!apiKey) throw new Error('Gemini API key not configured');
     const url = `${this.config.baseUrl ?? GEMINI_API_BASE}/models/${model}:generateContent?key=${apiKey}`;
 
+    const prompt = buildOnlineOcrPrompt({
+      languages: input.languages ?? ['eng'],
+      includeTableDiagramNarration: this.config.includeTableDiagramNarration ?? true,
+    });
+
     onProgress?.({ id: 'gemini', status: 'recognizing text', progress: 0 });
 
     const controller = new AbortController();
@@ -84,7 +78,7 @@ export class GeminiOcrProvider implements OCRProvider {
           contents: [
             {
               parts: [
-                { text: VERBATIM_PROMPT },
+                { text: prompt },
                 { inline_data: { mimeType: 'image/png', data: imageData } },
               ],
             },

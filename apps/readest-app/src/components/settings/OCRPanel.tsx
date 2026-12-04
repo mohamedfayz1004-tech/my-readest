@@ -28,6 +28,7 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
   const geminiKey = settings.ocrGeminiApiKey ?? '';
   const openRouterKey = settings.ocrOpenRouterApiKey ?? '';
   const openRouterModel = settings.ocrOpenRouterModel ?? 'google/gemma-3-27b-it:free';
+  const readTablesDiagrams = settings.ocrReadTablesDiagrams ?? true;
 
   const handleModeChange = useCallback(
     (value: string) => {
@@ -35,6 +36,13 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
         ...settings,
         ocrMode: value as OcrMode,
       });
+    },
+    [settings, setSettings],
+  );
+
+  const handleReadTablesDiagramsChange = useCallback(
+    (checked: boolean) => {
+      setSettings({ ...settings, ocrReadTablesDiagrams: checked });
     },
     [settings, setSettings],
   );
@@ -149,6 +157,26 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
             <span className='text-xs text-base-content/50'>
               {_('Default: google/gemma-3-27b-it:free — change anytime without rebuilding')}
             </span>
+          </div>
+
+          {/* Read tables & mind maps aloud toggle */}
+          <div className='flex items-center justify-between p-4 border border-base-300 rounded-lg bg-base-200/50'>
+            <div>
+              <span className='text-base-content/70 block'>{_('Read tables & mind maps aloud (Online)')}</span>
+              <span className='text-xs text-base-content/50'>
+                {_('When ON, online OCR narrates tables and diagrams as spoken prose.')}
+              </span>
+            </div>
+            <button
+              type='button'
+              onClick={() => handleReadTablesDiagramsChange(!readTablesDiagrams)}
+              className={`toggle toggle-${readTablesDiagrams ? 'primary' : 'ghost'} text-base-content`}
+              role='switch'
+              aria-checked={readTablesDiagrams}
+              aria-label={_('Read tables and mind maps aloud')}
+            >
+              <span className='toggle-hand' />
+            </button>
           </div>
         </>
       )}

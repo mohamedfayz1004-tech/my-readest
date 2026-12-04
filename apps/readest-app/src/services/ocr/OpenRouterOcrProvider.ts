@@ -5,23 +5,11 @@
 // through on 401/429/5xx/network errors, recording a 5-minute cooldown on 429.
 
 import type { OCRLanguage, OCRDirection, OCRPageInput, OCRPageResult, OCRProgress, OCRProvider, OCRScript } from './types';
+import { buildOnlineOcrPrompt } from './onlineOcrPrompt';
 
 const OPENROUTER_API_BASE = 'https://openrouter.ai/api/v1';
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 const REQUEST_TIMEOUT_MS = 60_000;
-
-const VERBATIM_PROMPT = `You are a high-accuracy OCR engine. Transcribe ALL visible body text from this page image exactly as it appears, preserving natural reading order (right-to-left for Arabic, left-to-right for English).
-
-STRICT RULES:
-1. Output ONLY the plain text content — no markdown, no code blocks, no commentary, no labels.
-2. Preserve paragraphs with blank lines between them.
-3. Skip headers, footers, page numbers, and decorative borders.
-4. Preserve word spacing exactly — do not merge or split words.
-5. For Arabic: maintain RTL logical reading order, do not reverse characters.
-6. For English: maintain LTR reading order.
-7. Do not translate, summarize, or interpret — only transcribe verbatim.
-
-Transcribe the page text now:`;
 
 interface CooldownRecord {
   until: number;
@@ -31,6 +19,7 @@ export interface OpenRouterOcrConfig {
   apiKey: string;
   model?: string;
   baseUrl?: string;
+  includeTableDiagramNarration?: boolean;
 }
 
 export class OpenRouterOcrProvider implements OCRProvider {
@@ -70,6 +59,11 @@ export class OpenRouterOcrProvider implements OCRProvider {
 
     const url = `${this.config.baseUrl ?? OPENROUTER_API_BASE}/chat/completions`;
 
+    const prompt = buildOnlineOcrPrompt({
+      languages: input.languages ?? ['eng'],
+      includeTableDiagramNarration: this.config.includeTableDiagramNarration ?? true,
+    });
+
     onProgress?.({ id: 'openrouter', status: 'recognizing text', progress: 0 });
 
     const controller = new AbortController();
@@ -91,7 +85,7 @@ export class OpenRouterOcrProvider implements OCRProvider {
             {
               role: 'user',
               content: [
-                { type: 'text', text: VERBATIM_PROMPT },
+                { type: 'text', text: prompt },
                 { type: 'image_url', image_url: { url: `data:image/png;base64,${imageData}` } },
               ],
             },

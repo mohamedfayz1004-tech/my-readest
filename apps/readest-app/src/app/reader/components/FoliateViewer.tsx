@@ -371,6 +371,7 @@ const FoliateViewer: React.FC<{
       cache,
       geminiApiKey: undefined,
       openRouterApiKey: undefined,
+      includeTableDiagramNarration: settings.ocrReadTablesDiagrams,
     });
     const queue = new OCRQueue();
     const marginaliaOptions = {

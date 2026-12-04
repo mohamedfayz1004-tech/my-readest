@@ -25,6 +25,7 @@ export interface HybridOcrConfig {
   geminiModel?: string;
   openRouterApiKey?: string;
   openRouterModel?: string;
+  includeTableDiagramNarration?: boolean;
   cache: OCRCache;
 }
 
@@ -61,6 +62,7 @@ export class HybridOcrService implements OCRProvider {
         provider: new GeminiOcrProvider({
           apiKey: this.config.geminiApiKey,
           model: this.config.geminiModel,
+          includeTableDiagramNarration: this.config.includeTableDiagramNarration,
         }),
         enabled: true,
       });
@@ -73,6 +75,7 @@ export class HybridOcrService implements OCRProvider {
         provider: new OpenRouterOcrProvider({
           apiKey: this.config.openRouterApiKey,
           model: this.config.openRouterModel,
+          includeTableDiagramNarration: this.config.includeTableDiagramNarration,
         }),
         enabled: true,
       });
