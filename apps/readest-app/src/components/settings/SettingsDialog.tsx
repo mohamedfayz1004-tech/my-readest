@@ -32,6 +32,7 @@ import ControlPanel from './ControlPanel';
 import LangPanel from './LangPanel';
 import MiscPanel from './MiscPanel';
 import AIPanel from './AIPanel';
+import { OCRPanel } from './OCRPanel';
 import TTSPanel from './TTSPanel';
 import {
   SettingsSubPageBackScope,
@@ -48,6 +49,7 @@ export type SettingsPanelType =
   | 'Language'
   | 'AI'
   | 'Integrations'
+  | 'OCR'
   | 'Custom';
 export type SettingsPanelPanelProp = {
   bookKey: string;
@@ -130,6 +132,11 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
       icon: PiRobot,
       label: _('AI Assistant'),
       disabled: process.env.NODE_ENV === 'production',
+    },
+    {
+      tab: 'OCR',
+      icon: PiRobot,
+      label: _('OCR'),
     },
     {
       tab: 'TTS',
@@ -313,6 +320,7 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
     Language: null,
     AI: null,
     Integrations: null,
+    OCR: null,
     Custom: null,
   });
 
@@ -623,6 +631,12 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
             />
           )}
           {activePanel === 'AI' && <AIPanel />}
+          {activePanel === 'OCR' && (
+            <OCRPanel
+              bookKey={bookKey}
+              onRegisterReset={(fn: () => void) => registerResetFunction('OCR', fn)}
+            />
+          )}
           {activePanel === 'Integrations' && <IntegrationsPanel />}
           {activePanel === 'Custom' && (
             <MiscPanel

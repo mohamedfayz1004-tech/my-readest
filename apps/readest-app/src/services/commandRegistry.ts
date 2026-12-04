@@ -155,6 +155,7 @@ const panelIcons: Record<SettingsPanelType, IconType> = {
   Language: RiTranslate2,
   AI: PiRobot,
   Integrations: RiShareLine,
+  OCR: PiRobot,
   Custom: IoAccessibilityOutline,
 };
 

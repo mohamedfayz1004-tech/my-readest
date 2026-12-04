@@ -45,7 +45,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { recognizePDFPage } from '@/services/ocr/OCRService';
 import { ttsSessionManager, asTTSController } from '@/services/tts/TTSSessionManager';
 import { findContentAtPoint } from '../utils/crossDocSelection';
-import { TesseractJsProvider } from '@/services/ocr/TesseractJsProvider';
+import { HybridOcrService } from '@/services/ocr/HybridOcrService';
 import { OCRCache } from '@/services/ocr/indexedDBCache';
 import { OCRQueue } from '@/services/ocr/OCRQueue';
 import { collectTextItemsFromPage, injectOCRSpans } from '@/services/ocr/textLayer';
@@ -365,8 +365,13 @@ const FoliateViewer: React.FC<{
       return;
     }
 
-    const provider = new TesseractJsProvider();
     const cache = new OCRCache();
+    const provider = new HybridOcrService({
+      mode: 'auto',
+      cache,
+      geminiApiKey: undefined,
+      openRouterApiKey: undefined,
+    });
     const queue = new OCRQueue();
     const marginaliaOptions = {
       skipMarginalia:

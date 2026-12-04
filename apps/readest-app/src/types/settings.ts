@@ -718,4 +718,11 @@ export interface SystemSettings {
   globalReadSettings: ReadSettings;
   // Global view settings that apply to all books, and can be overridden by book-specific view settings
   globalViewSettings: ViewSettings;
+
+  // OCR engine settings
+  ocrMode?: 'auto' | 'offline-paddle' | 'offline-tesseract';
+  ocrGeminiApiKey?: string;
+  ocrGeminiModel?: string;
+  ocrOpenRouterApiKey?: string;
+  ocrOpenRouterModel?: string;
 }
