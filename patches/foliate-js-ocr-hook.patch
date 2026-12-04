@@ -2,9 +2,9 @@ diff --git a/pdf.js b/pdf.js
 index 66af880..9bb9910 100644
 --- a/pdf.js
 +++ b/pdf.js
-@@ -999,6 +999,12 @@ const render = async (page, doc, zoom, pageColors) => {
+@@ -999,5 +999,11 @@ const render = async (page, doc, zoom, pageColors) => {
      if (fontScale !== 1) container.style.setProperty('--text-scale-factor',
-         `calc(var(--total-scale-factor) * var(--min-font-size) / ${fontScale})`)
+         `calc(var(--total-scale-factor) * var(--min-font-size) / ${fontScale})`
      placeLineBreaks(container)
 +    // Readest OCR hook: re-inject cached OCR spans for the new viewport without
 +    // re-running recognition. No OCR/Tesseract dependency lives in foliate-js.
@@ -14,8 +14,7 @@ index 66af880..9bb9910 100644
 +    if (typeof book.ocrAutoInject === 'function') book.ocrAutoInject(doc, displayViewport)
  
      // hide "offscreen" canvases appended to document when rendering text layer
-     // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/pdf_viewer.css#L51-L58
-@@ -1228,6 +1234,18 @@ export const makePDF = async file => {
+@@ -1228,4 +1234,16 @@ export const makePDF = async file => {
  
          return page
      }
@@ -33,31 +32,34 @@ index 66af880..9bb9910 100644
 +    }
      book.sections = Array.from({ length: pdf.numPages }).map((_, i) => ({
          id: i,
-         load: async () => {
 diff --git a/tts.js b/tts.js
 index c656abb..648a352 100644
 --- a/tts.js
 +++ b/tts.js
-@@ -213,6 +213,15 @@ const joinPDFLines = (doc, textLayer) => {
- // aligns with node edges — this prevents the text walker from including
- // text outside the sentence in word marks.
- function* getPDFSentenceBlocks(doc, textLayer) {
+@@ -213,6 +213,19 @@ const joinPDFLines = (doc, textLayer) => {
+// aligns with node edges — this prevents the text walker from including
+// text outside the sentence in word marks.
+function* getPDFSentenceBlocks(doc, textLayer) {
 +    // OCR-injected layers carry their own explicit spaces and <br> line breaks
 +    // in exact reading order. Never re-sort them geometrically or rewrite their
 +    // spacing; Tesseract/PDF word boxes have unreliable top values for Arabic.
++    // Words are grouped into <div data-ocr-para> containers so TTS reads whole
++    // paragraphs as continuous utterances instead of one word at a time.
 +    if (textLayer.dataset?.ocrLayer === 'true') {
++        const paras = textLayer.querySelectorAll('[data-ocr-para]')
++        if (paras.length) {
++            for (const para of paras) {
++                const range = doc.createRange()
++                range.selectNodeContents(para)
++                if (!rangeIsEmpty(range)) yield range
++            }
++            return
++        }
++        // Fallback for legacy OCR layers without paragraph containers:
++        // yield the whole layer as one block (better than 1-word utterances).
 +        const range = doc.createRange()
 +        range.selectNodeContents(textLayer)
 +        if (!rangeIsEmpty(range)) yield range
 +        return
 +    }
      joinPDFLines(doc, textLayer)
-     const collectNodes = () => {
-         const w = doc.createTreeWalker(textLayer, NodeFilter.SHOW_TEXT)
-         const res = []
-         for (let n = w.nextNode(); n; n = w.nextNode()) res.push(n)
-         return res
-     }
- 
-     let nodes = collectNodes()
-     if (!nodes.length) return
