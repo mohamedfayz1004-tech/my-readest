@@ -146,10 +146,9 @@ const QuotesPage = () => {
                 className='flex w-full items-center gap-3 p-3 text-start'
                 aria-expanded={isExpanded}
               >
-                <BookCover
-                  book={displayBook}
-                  className='h-20 w-14 shrink-0 overflow-hidden rounded-md border border-base-200/60 shadow-sm'
-                />
+                <div className='h-20 w-14 shrink-0 overflow-hidden rounded-md border border-base-200/60 shadow-sm'>
+                  <BookCover book={displayBook} mode='grid' />
+                </div>
                 <span className='flex min-w-0 flex-1 flex-col gap-0.5'>
                   <span dir='auto' className='text-base-content line-clamp-2 font-semibold'>
                     {titleOrFilename(displayBook) || _('Untitled Book')}
