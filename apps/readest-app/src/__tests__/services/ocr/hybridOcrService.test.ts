@@ -1,6 +1,6 @@
 // HybridOcrService tests — 3-tier failover pipeline
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { HybridOcrService, type OcrMode } from '@/services/ocr/HybridOcrService';
+import { HybridOcrService, type OcrMode, type OnlineProviderName } from '@/services/ocr/HybridOcrService';
 import { OCRCache } from '@/services/ocr/indexedDBCache';
 import type { OCRBBox, OCRPageInput, OCRPageResult, OCRProgress } from '@/services/ocr/types';
 
@@ -146,3 +146,104 @@ describe('HybridOcrService 3-tier failover', () => {
     expect(result.ocrVersion).toBe('hybrid-failed');
   });
 });
+
+describe('HybridOcrService multi-provider failover', () => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', { onLine: true } as Navigator);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const buildSvcWithMocks = (
+    config: Partial<HybridOcrConfig>,
+    mocks: Record<string, MockProvider>,
+  ): HybridOcrService => {
+    const svc = new HybridOcrService({
+      mode: 'auto' as OcrMode,
+      cache: makeCache(),
+      geminiApiKey: 'gemini-key',
+      openRouterApiKey: 'or-key',
+      groqApiKey: 'groq-key',
+      mistralApiKey: 'mistral-key',
+      ...config,
+    });
+    for (const tier of (svc as any).providers) {
+      if (mocks[tier.name]) {
+        tier.provider = mocks[tier.name];
+      }
+    }
+    return svc;
+  };
+
+  it('Groq as primary tries Groq first', async () => {
+    const gemini = new MockProvider('Gemini', true);
+    const openRouter = new MockProvider('OpenRouter', true);
+    const groq = new MockProvider('Groq', false);
+    const mistral = new MockProvider('Mistral', true);
+    const paddle = new MockProvider('PaddleOCR', false);
+    const svc = buildSvcWithMocks(
+      { primaryOnlineProvider: 'groq' as OnlineProviderName },
+      { Gemini: gemini, OpenRouter: openRouter, Groq: groq, Mistral: mistral, PaddleOCR: paddle },
+    );
+
+    const input: OCRPageInput = { image: {} as unknown as CanvasImageSource, width: 100, height: 100, languages: ['eng'] };
+    const result = await svc.recognizePage(input);
+    expect(groq.recognizePage).toHaveBeenCalled();
+    expect(gemini.recognizePage).not.toHaveBeenCalled();
+    expect(result.text).toBe('text from Groq');
+  });
+
+  it('Fails over through all configured providers then PaddleOCR', async () => {
+    const gemini = new MockProvider('Gemini', true);
+    const openRouter = new MockProvider('OpenRouter', true);
+    const groq = new MockProvider('Groq', true);
+    const mistral = new MockProvider('Mistral', true);
+    const paddle = new MockProvider('PaddleOCR', false);
+    const svc = buildSvcWithMocks(
+      { primaryOnlineProvider: 'gemini' as OnlineProviderName },
+      { Gemini: gemini, OpenRouter: openRouter, Groq: groq, Mistral: mistral, PaddleOCR: paddle },
+    );
+
+    const input: OCRPageInput = { image: {} as unknown as CanvasImageSource, width: 100, height: 100, languages: ['eng'] };
+    const result = await svc.recognizePage(input);
+    expect(gemini.recognizePage).toHaveBeenCalled();
+    expect(openRouter.recognizePage).toHaveBeenCalled();
+    expect(groq.recognizePage).toHaveBeenCalled();
+    expect(mistral.recognizePage).toHaveBeenCalled();
+    expect(paddle.recognizePage).toHaveBeenCalled();
+    expect(result.text).toBe('text from PaddleOCR');
+  });
+
+  it('Skips unconfigured keys cleanly', async () => {
+    // Only Groq key configured; Gemini/OpenRouter/Mistral keys empty
+    const groq = new MockProvider('Groq', false);
+    const paddle = new MockProvider('PaddleOCR', false);
+    const svc = buildSvcWithMocks(
+      { primaryOnlineProvider: 'groq' as OnlineProviderName, geminiApiKey: undefined, openRouterApiKey: undefined, mistralApiKey: undefined },
+      { Groq: groq, PaddleOCR: paddle },
+    );
+
+    const input: OCRPageInput = { image: {} as unknown as CanvasImageSource, width: 100, height: 100, languages: ['eng'] };
+    const result = await svc.recognizePage(input);
+    expect(groq.recognizePage).toHaveBeenCalled();
+    expect(result.text).toBe('text from Groq');
+  });
+
+  it('Uses default primary provider (Gemini) when not set', async () => {
+    const gemini = new MockProvider('Gemini', false);
+    const openRouter = new MockProvider('OpenRouter', false);
+    const svc = buildSvcWithMocks(
+      {},
+      { Gemini: gemini, OpenRouter: openRouter },
+    );
+
+    const input: OCRPageInput = { image: {} as unknown as CanvasImageSource, width: 100, height: 100, languages: ['eng'] };
+    const result = await svc.recognizePage(input);
+    expect(gemini.recognizePage).toHaveBeenCalled();
+    expect(openRouter.recognizePage).not.toHaveBeenCalled();
+    expect(result.text).toBe('text from Gemini');
+  });
+});
+

@@ -1,10 +1,10 @@
-// 3-Tier Automatic Hybrid OCR Failover Pipeline
+// Multi-Provider Automatic Hybrid OCR Failover Pipeline
 //
 // Tier order:
 //   1. IndexedDB Cache — instant hit if page already cached
-//   2. Gemini Vision (online, 429 cooldown → fall through)
-//   3. OpenRouter Vision (online, 429 cooldown → fall through)
-//   4. PaddleOCR ONNX (offline) — final fallback when both online tiers fail
+//   2. Primary online provider (user-configured)
+//   3. Remaining configured online providers in order: Gemini → OpenRouter → Groq → Mistral
+//   4. PaddleOCR ONNX (offline) — final fallback when all online tiers fail
 //
 // Every successful result is permanently cached in IndexedDB with engine
 // quality metadata. Higher-accuracy online results are never overwritten
@@ -17,6 +17,7 @@ import { PaddleOcrProvider } from './PaddleOcrProvider';
 import type { OCRLanguage, OCRPageInput, OCRPageResult, OCRProgress, OCRProvider } from './types';
 
 export type OcrMode = 'auto' | 'offline-paddle';
+export type OnlineProviderName = 'gemini' | 'openrouter' | 'groq' | 'mistral';
 
 export interface HybridOcrConfig {
   mode: OcrMode;
@@ -25,12 +26,17 @@ export interface HybridOcrConfig {
   openRouterApiKey?: string;
   openRouterBaseUrl?: string;
   openRouterModel?: string;
+  groqApiKey?: string;
+  groqModel?: string;
+  mistralApiKey?: string;
+  mistralModel?: string;
+  primaryOnlineProvider?: OnlineProviderName;
   includeTableDiagramNarration?: boolean;
   cache: OCRCache;
 }
 
 export interface OcrEngineBadge {
-  engine: 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR';
+  engine: 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR';
   label: string;
 }
 
@@ -38,13 +44,17 @@ const ENGINE_LABELS: Record<string, string> = {
   Cached: 'Cached',
   Gemini: 'Gemini',
   OpenRouter: 'OpenRouter',
+  Groq: 'Groq',
+  Mistral: 'Mistral',
   PaddleOCR: 'PaddleOCR',
 };
+
+const ONLINE_PROVIDER_ORDER: OnlineProviderName[] = ['gemini', 'openrouter', 'groq', 'mistral'];
 
 export class HybridOcrService implements OCRProvider {
   private config: HybridOcrConfig;
   private providers: Array<{ name: string; provider: OCRProvider | null; enabled: boolean }> = [];
-  private lastEngine: 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | null = null;
+  private lastEngine: 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR' | null = null;
   private lastFallbackReason: string | null = null;
 
   constructor(config: HybridOcrConfig) {
@@ -55,34 +65,80 @@ export class HybridOcrService implements OCRProvider {
   private buildProviders(): void {
     this.providers = [];
 
-    // Tier 2: Gemini (online)
-    if (this.config.mode === 'auto' && this.config.geminiApiKey) {
-      this.providers.push({
-        name: 'Gemini',
-        provider: new GeminiOcrProvider({
-          apiKey: this.config.geminiApiKey,
-          model: this.config.geminiModel,
-          includeTableDiagramNarration: this.config.includeTableDiagramNarration,
-        }),
-        enabled: true,
-      });
+    const isAuto = this.config.mode === 'auto';
+
+    // Build ordered list of online providers: primary first, then remaining in fixed order
+    const primary = this.config.primaryOnlineProvider;
+    const orderedOnline: OnlineProviderName[] = [];
+
+    if (primary) orderedOnline.push(primary);
+    for (const p of ONLINE_PROVIDER_ORDER) {
+      if (p !== primary) orderedOnline.push(p);
     }
 
-    // Tier 3: OpenRouter (online)
-    if (this.config.mode === 'auto' && this.config.openRouterApiKey) {
-      this.providers.push({
-        name: 'OpenRouter',
-        provider: new OpenRouterOcrProvider({
-          apiKey: this.config.openRouterApiKey,
-          baseUrl: this.config.openRouterBaseUrl,
-          model: this.config.openRouterModel,
-          includeTableDiagramNarration: this.config.includeTableDiagramNarration,
-        }),
-        enabled: true,
-      });
+    // Add each configured online provider
+    for (const pName of orderedOnline) {
+      if (!isAuto) break;
+      switch (pName) {
+        case 'gemini':
+          if (this.config.geminiApiKey) {
+            this.providers.push({
+              name: 'Gemini',
+              provider: new GeminiOcrProvider({
+                apiKey: this.config.geminiApiKey,
+                model: this.config.geminiModel,
+                includeTableDiagramNarration: this.config.includeTableDiagramNarration,
+              }),
+              enabled: true,
+            });
+          }
+          break;
+        case 'openrouter':
+          if (this.config.openRouterApiKey) {
+            this.providers.push({
+              name: 'OpenRouter',
+              provider: new OpenRouterOcrProvider({
+                apiKey: this.config.openRouterApiKey,
+                baseUrl: this.config.openRouterBaseUrl,
+                model: this.config.openRouterModel,
+                includeTableDiagramNarration: this.config.includeTableDiagramNarration,
+              }),
+              enabled: true,
+            });
+          }
+          break;
+        case 'groq':
+          if (this.config.groqApiKey) {
+            this.providers.push({
+              name: 'Groq',
+              provider: new OpenRouterOcrProvider({
+                apiKey: this.config.groqApiKey,
+                baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
+                model: this.config.groqModel,
+                includeTableDiagramNarration: this.config.includeTableDiagramNarration,
+              }),
+              enabled: true,
+            });
+          }
+          break;
+        case 'mistral':
+          if (this.config.mistralApiKey) {
+            this.providers.push({
+              name: 'Mistral',
+              provider: new OpenRouterOcrProvider({
+                apiKey: this.config.mistralApiKey,
+                baseUrl: 'https://api.mistral.ai/v1/chat/completions',
+                model: this.config.mistralModel,
+                includeTableDiagramNarration: this.config.includeTableDiagramNarration,
+              }),
+              enabled: true,
+            });
+          }
+          break;
+      }
     }
 
-    // Tier 4: PaddleOCR ONNX (offline) — always available as final fallback
+    // PaddleOCR ONNX (offline) — always available as final fallback
     this.providers.push({
       name: 'PaddleOCR',
       provider: new PaddleOcrProvider(),
@@ -112,20 +168,17 @@ export class HybridOcrService implements OCRProvider {
       if (!tier.provider) continue;
 
       // Skip online providers when offline
-      if ((tier.name === 'Gemini' || tier.name === 'OpenRouter') && !isOnline) continue;
+      if ((tier.name === 'Gemini' || tier.name === 'OpenRouter' || tier.name === 'Groq' || tier.name === 'Mistral') && !isOnline) continue;
 
       try {
         onProgress?.({ id: tier.name, status: 'recognizing text', progress: 0 });
         const result = await tier.provider.recognizePage(input, onProgress);
-        this.lastEngine = tier.name as 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR';
+        this.lastEngine = tier.name as 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR';
         this.lastFallbackReason = tried.length ? `${tried.join(' → ')} → ${tier.name}` : null;
         return { ...result, ocrVersion: `${tier.name}:${result.ocrVersion}` };
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         tried.push(tier.name);
-        // 429 means cooldown — fall through to next tier automatically
-        // 401 means misconfigured — fall through
-        // Network errors — fall through
         console.warn(`HybridOCR: ${tier.name} failed, falling through: ${msg}`);
         continue;
       }
@@ -138,7 +191,7 @@ export class HybridOcrService implements OCRProvider {
   }
 
   /** Engine that produced the last successful result (null if none yet). */
-  getLastEngine(): 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract' | null {
+  getLastEngine(): 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR' | null {
     return this.lastEngine;
   }
 
@@ -174,7 +227,7 @@ export class HybridOcrService implements OCRProvider {
 
   getEngineBadge(engine: string): OcrEngineBadge {
     return {
-      engine: (engine as 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR') ?? 'PaddleOCR',
+      engine: (engine as 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR') ?? 'PaddleOCR',
       label: ENGINE_LABELS[engine] ?? engine,
     };
   }

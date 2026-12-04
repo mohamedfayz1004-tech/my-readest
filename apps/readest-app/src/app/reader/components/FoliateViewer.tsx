@@ -251,7 +251,7 @@ const FoliateViewer: React.FC<{
     text: string;
     error: boolean;
     progress: number;
-    engine?: 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract';
+    engine?: 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR' | 'Tesseract';
     fallbackReason?: string;
   } | null>(null);
   const lastOcrSection = useRef(0);
@@ -271,7 +271,7 @@ const FoliateViewer: React.FC<{
     end: number;
     readyCount: number;
     windowSize: number;
-    engine?: 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR';
+    engine?: 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR';
   } | null>(null);
   const preparingReadyPages = useRef<Set<number>>(new Set());
   const pagePReadyResolver = useRef<(() => void) | null>(null);
@@ -451,6 +451,11 @@ const FoliateViewer: React.FC<{
       openRouterApiKey: settings.ocrOpenRouterApiKey,
       openRouterBaseUrl: settings.ocrOpenRouterBaseUrl,
       openRouterModel: settings.ocrOpenRouterModel,
+      groqApiKey: settings.ocrGroqApiKey,
+      groqModel: settings.ocrGroqModel,
+      mistralApiKey: settings.ocrMistralApiKey,
+      mistralModel: settings.ocrMistralModel,
+      primaryOnlineProvider: settings.ocrPrimaryOnlineProvider,
       includeTableDiagramNarration: settings.ocrReadTablesDiagrams,
     });
     const queue = new OCRQueue();
@@ -524,7 +529,7 @@ const FoliateViewer: React.FC<{
       }
       const engine = (outcome.result?.ocrVersion?.split(':')[0] ??
         undefined) as
-        | 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | undefined;
+        | 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR' | undefined;
       const fallbackReason = provider.getLastFallbackReason?.() ?? undefined;
       return { outcome, pdfBoxes, ok, engine, fallbackReason };
     };

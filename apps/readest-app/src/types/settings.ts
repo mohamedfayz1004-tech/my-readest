@@ -726,5 +726,10 @@ export interface SystemSettings {
   ocrOpenRouterApiKey?: string;
   ocrOpenRouterBaseUrl?: string;
   ocrOpenRouterModel?: string;
+  ocrGroqApiKey?: string;
+  ocrGroqModel?: string;
+  ocrMistralApiKey?: string;
+  ocrMistralModel?: string;
+  ocrPrimaryOnlineProvider?: 'gemini' | 'openrouter' | 'groq' | 'mistral';
   ocrReadTablesDiagrams?: boolean;
 }
