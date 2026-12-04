@@ -301,9 +301,15 @@ export class PaddleOcrProvider implements OCRProvider {
   }
 
   private loadDict(text: string): string[] {
-    // Strip UTF-8 BOM if present, split on newlines, drop blank lines
-    const cleaned = text.replace(/^\uFEFF/, '');
-    return cleaned.split('\n').map((line) => line.trim()).filter(Boolean);
+    // Strip UTF-8 BOM and carriage returns ONLY; never trim individual lines
+    // (a ' ' line would become '' and be dropped, shifting all subsequent indices).
+    const cleaned = text.replace(/^\uFEFF/, '').replace(/\r/g, '');
+    const lines = cleaned.split('\n');
+    // Drop only a trailing empty string at EOF; preserve all other lines including ' '.
+    if (lines.length > 0 && lines[lines.length - 1] === '') {
+      lines.pop();
+    }
+    return lines;
   }
 
   // ========================================================================
