@@ -24,8 +24,8 @@ const REC_INPUT_HEIGHT = 48;
 const REC_INPUT_WIDTH = 320;
 // DBNet max edge: longest side ≤ 960, dimensions rounded to multiple of 32
 const DET_MAX_EDGE = 960;
-const DET_THRESH = 0.3;
-const DET_BOX_MIN_AREA = 100;
+const DET_THRESH = 0.05;
+const DET_BOX_MIN_AREA = 20;
 
 type OrtSession = any;
 
@@ -88,9 +88,19 @@ export class PaddleOcrProvider implements OCRProvider {
     onProgress?.({ id: 'paddleocr', status: 'detecting lines', progress: 20 });
     let boxes: LineBox[] = await this.runDetectionAsync(pixelData, origWidth, origHeight);
 
-    // Fallback: full-page box if detection found nothing
-    if (boxes.length === 0) {
-      boxes = [{ x0: 0, y0: 0, x1: origWidth, y1: origHeight, score: 1.0 }];
+    // Complement DBNet with horizontal strip boxes to catch all text lines
+    const stripH = 28;
+    const stripPitch = 30;
+    let stripY = 0;
+    while (stripY < origHeight) {
+      boxes.push({
+        x0: 0,
+        y0: stripY,
+        x1: origWidth,
+        y1: Math.min(stripY + stripH, origHeight),
+        score: 0.5,
+      });
+      stripY += stripPitch;
     }
 
     // Sort boxes top-to-bottom
@@ -122,7 +132,7 @@ export class PaddleOcrProvider implements OCRProvider {
       const recOutput = await recSession.run({ [inputName]: recTensor });
       const outputKey = Object.keys(recOutput)[0]!;
       const outputTensor = recOutput[outputKey];
-      const output = outputTensor as Float32Array;
+      const output = (outputTensor as any).data ?? outputTensor;
 
       // Output shape: [1, T, C] - get dims from tensor
       const dims = (outputTensor as any).dims as number[];
@@ -241,9 +251,13 @@ export class PaddleOcrProvider implements OCRProvider {
           fetch(EN_DICT).then((r) => r.text()),
         ]);
 
-        this.detSession = await this.ort.Session.fromBuffer(detBuf);
-        this.recArSession = await this.ort.Session.fromBuffer(recArBuf);
-        this.recEnSession = await this.ort.Session.fromBuffer(recEnBuf);
+        this.detSession = await this.ort.InferenceSession.create(detBuf);
+        this.recArSession = await this.ort.InferenceSession.create(recArBuf);
+        this.recEnSession = await this.ort.InferenceSession.create(recEnBuf);
+
+        // Allow WASM backend to fully populate input/output names on sessions
+        await new Promise((r) => setTimeout(r, 150));
+
         this.arDict = arDictText.split('\n').filter(Boolean);
         this.enDict = enDictText.split('\n').filter(Boolean);
       } catch (error) {
@@ -350,7 +364,8 @@ export class PaddleOcrProvider implements OCRProvider {
     const detTensor = new TensorCtor('float32', tensor, [1, 3, resizedH, resizedW]);
     const results = await this.detSession!.run({ [inputName]: detTensor });
     const outputName = this.detSession!.outputNames[0]!;
-    const probMap = results[outputName] as Float32Array;
+    const probMapRaw = results[outputName] as any;
+    const probMap = probMapRaw.data ?? probMapRaw;
     // Output shape: [1, 1, resizedH, resizedW]
 
     // Threshold probability map
