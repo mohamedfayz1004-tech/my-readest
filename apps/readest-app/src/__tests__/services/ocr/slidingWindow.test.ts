@@ -1,12 +1,12 @@
 // Sliding-window pre-playback loading gate tests
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { OCRQueue } from '@/services/ocr/OCRQueue';
 
 // ── OCRQueue cancel / cancelAll ─────────────────────────────────────────
 
 describe('OCRQueue stale-task cancellation', () => {
   let queue: OCRQueue;
-  const runs: string[] = [];
+  const runs: (string | number)[] = [];
 
   beforeEach(() => {
     queue = new OCRQueue();
@@ -87,9 +87,9 @@ describe('OCRQueue stale-task cancellation', () => {
     await drain();
 
     // All 10 new window pages ran; none of the stale preloads 7-15 ran.
-    const windowRuns = runs.filter((p) => p >= 20 && p <= 29);
+    const windowRuns = runs.filter((p): p is number => typeof p === 'number' && p >= 20 && p <= 29);
     expect(windowRuns.sort((a, b) => a - b)).toEqual([20, 21, 22, 23, 24, 25, 26, 27, 28, 29]);
-    const staleRuns = runs.filter((p) => p >= 7 && p <= 15);
+    const staleRuns = runs.filter((p): p is number => typeof p === 'number' && p >= 7 && p <= 15);
     expect(staleRuns).toEqual([]);
   });
 });
