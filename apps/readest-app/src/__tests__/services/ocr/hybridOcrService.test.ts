@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { HybridOcrService, type OcrMode } from '@/services/ocr/HybridOcrService';
 import { OCRCache } from '@/services/ocr/indexedDBCache';
-import type { OCRPageInput, OCRPageResult, OCRProgress } from '@/services/ocr/types';
+import type { OCRBBox, OCRPageInput, OCRPageResult, OCRProgress } from '@/services/ocr/types';
 
 // Minimal mock OCR result
 const mockResult = (engine: string, text: string): OCRPageResult => ({
@@ -53,8 +53,11 @@ describe('HybridOcrService 4-tier failover', () => {
     // Replace provider with mock
     (svc as any).providers[0].provider = gemini;
 
-    // Pre-populate cache
-    await cache.set('book1', 1, mockResult('Cached', 'cached text'));
+    // Pre-populate cache with a valid OCRCacheEntry (result + pdfBoxes)
+    await cache.set('book1', 1, {
+      result: mockResult('Cached', 'cached text'),
+      pdfBoxes: [] as OCRBBox[],
+    });
 
     // Need to inject cache into the recognizePage flow - HybridOcrService doesn't
     // check cache directly; cache is checked at FoliateViewer level. Test that
