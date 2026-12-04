@@ -30,7 +30,7 @@ export const OCR_ASSETS = {
   },
   langDir: 'lang',
   models: {
-    ara: { file: 'ara.traineddata.gz', bytes: 2_495_395, gzBytes: 1_662_760 },
+    ara: { file: 'ara.traineddata.gz', bytes: 12_603_724, gzBytes: 11_441_070 },
     eng: { file: 'eng.traineddata.gz', bytes: 5_199_098, gzBytes: 2_947_299 },
   } satisfies Record<OCRLanguage, OCRModelAsset>,
 } as const;

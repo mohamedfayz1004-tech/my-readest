@@ -2,10 +2,8 @@
 //
 // Uses onnxruntime-web with bundled DBNet detection + CRNN/SVTR recognition
 // models for Arabic and English. Fully offline; no network required.
-// Falls back silently to TesseractJsProvider if ONNX WASM fails to initialize.
 
 // @ts-ignore - onnxruntime-web types may not be installed; dynamic import handles runtime
-import { TesseractJsProvider } from './TesseractJsProvider';
 import type { OCRDirection, OCRPageInput, OCRPageResult, OCRProgress, OCRProvider, OCRScript } from './types';
 
 const DET_MODEL = '/ocr/paddle/det.onnx';
@@ -20,25 +18,18 @@ const REC_INPUT_WIDTH = 320;
 type OrtSession = any;
 
 export interface PaddleOcrConfig {
-  fallbackToTesseract?: boolean;
   maxEdge?: number;
 }
 
 export class PaddleOcrProvider implements OCRProvider {
-  private config: Required<PaddleOcrConfig>;
   private detSession: OrtSession | null = null;
   private recArSession: OrtSession | null = null;
   private recEnSession: OrtSession | null = null;
   private arDict: string[] = [];
   private enDict: string[] = [];
   private initPromise: Promise<void> | null = null;
-  private fallback: TesseractJsProvider | null = null;
 
-  constructor(config: PaddleOcrConfig = {}) {
-    this.config = {
-      fallbackToTesseract: config.fallbackToTesseract ?? true,
-      maxEdge: config.maxEdge ?? 2500,
-    };
+  constructor(_config: PaddleOcrConfig = {}) {
   }
 
   async recognizePage(
@@ -49,9 +40,6 @@ export class PaddleOcrProvider implements OCRProvider {
 
     await this.init();
     if (!this.detSession || !this.recArSession || !this.recEnSession) {
-      if (this.config.fallbackToTesseract) {
-        return this.getFallback().recognizePage(input, onProgress);
-      }
       throw new Error('PaddleOCR: ONNX sessions not initialized');
     }
 
@@ -138,10 +126,6 @@ export class PaddleOcrProvider implements OCRProvider {
     this.recArSession = null;
     this.recEnSession = null;
     this.initPromise = null;
-    if (this.fallback) {
-      this.fallback.terminate();
-      this.fallback = null;
-    }
   }
 
   private async init(): Promise<void> {
@@ -152,7 +136,7 @@ export class PaddleOcrProvider implements OCRProvider {
         const fn = new Function('return import("onnxruntime-web")');
         const ortModule = await fn();
         const ort = ortModule as unknown as OrtSession;
-        ort.env.wasm.wasmPaths = '/ocr/ort/';
+        ort.env.wasm.wasmPaths = new URL('/ocr/ort/', window.location.origin).href;
         ort.env.wasm.numThreads = 1;
 
         const [detBuf, recArBuf, recEnBuf, arDictText, enDictText] = await Promise.all([
@@ -169,18 +153,13 @@ export class PaddleOcrProvider implements OCRProvider {
         this.arDict = arDictText.split('\n').filter(Boolean);
         this.enDict = enDictText.split('\n').filter(Boolean);
       } catch (error) {
-        console.warn('PaddleOCR: ONNX init failed, will fall back to Tesseract', error);
+        console.warn('PaddleOCR: ONNX init failed', error);
         this.detSession = null;
         this.recArSession = null;
         this.recEnSession = null;
       }
     })();
     return this.initPromise;
-  }
-
-  private getFallback(): TesseractJsProvider {
-    if (!this.fallback) this.fallback = new TesseractJsProvider();
-    return this.fallback;
   }
 
   private preprocessRec(canvas: HTMLCanvasElement, box: { x0: number; y0: number; x1: number; y1: number }): Float32Array {

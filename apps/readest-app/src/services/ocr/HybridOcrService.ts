@@ -1,14 +1,10 @@
-// 4-Tier Automatic Hybrid OCR Failover Pipeline
+// 3-Tier Automatic Hybrid OCR Failover Pipeline
 //
 // Tier order:
 //   1. IndexedDB Cache — instant hit if page already cached
 //   2. Gemini Vision (online, 429 cooldown → fall through)
 //   3. OpenRouter Vision (online, 429 cooldown → fall through)
-//   4. Tesseract safety net (offline)
-//
-// PaddleOCR ONNX is intentionally excluded: no real model files (>500 KB)
-// ship with the app, so including it would only waste time and log fake
-// errors on Android WebView.
+//   4. PaddleOCR ONNX (offline) — final fallback when both online tiers fail
 //
 // Every successful result is permanently cached in IndexedDB with engine
 // quality metadata. Higher-accuracy online results are never overwritten
@@ -17,10 +13,10 @@
 import { OCRCache } from './indexedDBCache';
 import { GeminiOcrProvider } from './GeminiOcrProvider';
 import { OpenRouterOcrProvider } from './OpenRouterOcrProvider';
-import { TesseractJsProvider } from './TesseractJsProvider';
+import { PaddleOcrProvider } from './PaddleOcrProvider';
 import type { OCRLanguage, OCRPageInput, OCRPageResult, OCRProgress, OCRProvider } from './types';
 
-export type OcrMode = 'auto' | 'offline-paddle' | 'offline-tesseract';
+export type OcrMode = 'auto' | 'offline-paddle';
 
 export interface HybridOcrConfig {
   mode: OcrMode;
@@ -33,7 +29,7 @@ export interface HybridOcrConfig {
 }
 
 export interface OcrEngineBadge {
-  engine: 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract';
+  engine: 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR';
   label: string;
 }
 
@@ -42,14 +38,12 @@ const ENGINE_LABELS: Record<string, string> = {
   Gemini: 'Gemini',
   OpenRouter: 'OpenRouter',
   PaddleOCR: 'PaddleOCR',
-  Tesseract: 'Tesseract',
 };
 
 export class HybridOcrService implements OCRProvider {
   private config: HybridOcrConfig;
   private providers: Array<{ name: string; provider: OCRProvider | null; enabled: boolean }> = [];
-  private tesseract: TesseractJsProvider | null = null;
-  private lastEngine: 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract' | null = null;
+  private lastEngine: 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | null = null;
   private lastFallbackReason: string | null = null;
 
   constructor(config: HybridOcrConfig) {
@@ -86,17 +80,12 @@ export class HybridOcrService implements OCRProvider {
       });
     }
 
-    // Safety net: Tesseract — always present in auto mode,
-    // and the only tier in offline-tesseract mode, so Auto never returns empty
-    // if OpenRouter/Gemini fail on Android WebView.
-    if (this.config.mode === 'auto' || this.config.mode === 'offline-tesseract') {
-      if (!this.tesseract) this.tesseract = new TesseractJsProvider();
-      this.providers.push({
-        name: 'Tesseract',
-        provider: this.tesseract,
-        enabled: true,
-      });
-    }
+    // Tier 4: PaddleOCR ONNX (offline) — always available as final fallback
+    this.providers.push({
+      name: 'PaddleOCR',
+      provider: new PaddleOcrProvider(),
+      enabled: this.config.mode === 'auto' || this.config.mode === 'offline-paddle',
+    });
   }
 
   updateConfig(next: Partial<HybridOcrConfig>): void {
@@ -126,7 +115,7 @@ export class HybridOcrService implements OCRProvider {
       try {
         onProgress?.({ id: tier.name, status: 'recognizing text', progress: 0 });
         const result = await tier.provider.recognizePage(input, onProgress);
-        this.lastEngine = tier.name as 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract';
+        this.lastEngine = tier.name as 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR';
         this.lastFallbackReason = tried.length ? `${tried.join(' → ')} → ${tier.name}` : null;
         return { ...result, ocrVersion: `${tier.name}:${result.ocrVersion}` };
       } catch (error) {
@@ -160,14 +149,12 @@ export class HybridOcrService implements OCRProvider {
     for (const tier of this.providers) {
       tier.provider?.cancel();
     }
-    this.tesseract?.cancel();
   }
 
   terminate(): void {
     for (const tier of this.providers) {
       tier.provider?.terminate();
     }
-    this.tesseract?.terminate();
   }
 
   private emptyResult(languages: OCRLanguage[]): OCRPageResult {
@@ -185,7 +172,7 @@ export class HybridOcrService implements OCRProvider {
 
   getEngineBadge(engine: string): OcrEngineBadge {
     return {
-      engine: (engine as 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract') ?? 'Tesseract',
+      engine: (engine as 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR') ?? 'PaddleOCR',
       label: ENGINE_LABELS[engine] ?? engine,
     };
   }

@@ -314,10 +314,10 @@ export const injectOCRSpans = (
   const fragment = buildOCRFragment(doc, outcome, pdfBoxes, displayViewport, options);
   if (!fragment.childNodes.length) return false;
   const lang = dominantLang(outcome.result.words);
-  layer.replaceChildren(fragment);
+  (layer as HTMLElement).dataset['ocrLayer'] = 'true';
   (layer as HTMLElement).lang = lang;
   (layer as HTMLElement).dir = lang === 'ar' ? 'rtl' : 'ltr';
-  (layer as HTMLElement).dataset['ocrLayer'] = 'true';
+  layer.replaceChildren(fragment);
   return true;
 };
 

@@ -75,5 +75,4 @@ export {
   type RenderParams,
   type RenderedPage,
 } from './pdfRender';
-export { TesseractJsProvider, type TesseractProviderConfig } from './TesseractJsProvider';
 export { recognizePage, type RecognizePageParams } from './OCRService';

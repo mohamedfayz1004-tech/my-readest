@@ -1,4 +1,4 @@
-// HybridOcrService tests — 4-tier failover pipeline
+// HybridOcrService tests — 3-tier failover pipeline
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { HybridOcrService, type OcrMode } from '@/services/ocr/HybridOcrService';
 import { OCRCache } from '@/services/ocr/indexedDBCache';
@@ -37,7 +37,7 @@ const makeCache = () => {
   } as unknown as OCRCache;
 };
 
-describe('HybridOcrService 4-tier failover', () => {
+describe('HybridOcrService 3-tier failover', () => {
   beforeEach(() => {
     vi.stubGlobal('navigator', { onLine: true } as Navigator);
   });
@@ -95,63 +95,50 @@ describe('HybridOcrService 4-tier failover', () => {
     expect(result.text).toBe('text from OpenRouter');
   });
 
-  it('Gemini + OpenRouter fail → Tesseract success', async () => {
+  it('Gemini + OpenRouter fail → PaddleOCR success', async () => {
     const cache = makeCache();
     const gemini = new MockProvider('Gemini', true);
     const openRouter = new MockProvider('OpenRouter', true);
-    const tesseract = new MockProvider('Tesseract', false);
+    const paddle = new MockProvider('PaddleOCR', false);
     const svc = new HybridOcrService({ mode: 'auto' as OcrMode, cache, geminiApiKey: 'key', openRouterApiKey: 'key' });
     (svc as any).providers[0].provider = gemini;
     (svc as any).providers[1].provider = openRouter;
-    (svc as any).providers[2].provider = tesseract;
+    (svc as any).providers[2].provider = paddle;
 
     const input: OCRPageInput = { image: {} as unknown as CanvasImageSource, width: 100, height: 100, languages: ['eng'] };
     const result = await svc.recognizePage(input);
     expect(gemini.recognizePage).toHaveBeenCalled();
     expect(openRouter.recognizePage).toHaveBeenCalled();
-    expect(tesseract.recognizePage).toHaveBeenCalled();
-    expect(result.text).toBe('text from Tesseract');
+    expect(paddle.recognizePage).toHaveBeenCalled();
+    expect(result.text).toBe('text from PaddleOCR');
   });
 
-  it('Offline → Tesseract directly (skips online tiers)', async () => {
+  it('Offline → PaddleOCR directly (skips online tiers)', async () => {
     vi.stubGlobal('navigator', { onLine: false } as Navigator);
     const cache = makeCache();
     const gemini = new MockProvider('Gemini');
-    const tesseract = new MockProvider('Tesseract', false);
+    const paddle = new MockProvider('PaddleOCR', false);
     const svc = new HybridOcrService({ mode: 'auto' as OcrMode, cache });
     (svc as any).providers[0].provider = gemini;
-    // Find Tesseract provider
-    const tesseractIdx = (svc as any).providers.findIndex((p: any) => p.name === 'Tesseract');
-    (svc as any).providers[tesseractIdx].provider = tesseract;
+    // Find PaddleOCR provider
+    const paddleIdx = (svc as any).providers.findIndex((p: any) => p.name === 'PaddleOCR');
+    (svc as any).providers[paddleIdx].provider = paddle;
 
     const input: OCRPageInput = { image: {} as unknown as CanvasImageSource, width: 100, height: 100, languages: ['eng'] };
     const result = await svc.recognizePage(input);
     expect(gemini.recognizePage).not.toHaveBeenCalled();
-    expect(tesseract.recognizePage).toHaveBeenCalled();
-    expect(result.text).toBe('text from Tesseract');
-  });
-
-  it('Offline legacy Tesseract mode', async () => {
-    const cache = makeCache();
-    const tesseract = new MockProvider('Tesseract', false);
-    const svc = new HybridOcrService({ mode: 'offline-tesseract' as OcrMode, cache });
-    (svc as any).tesseract = tesseract;
-    (svc as any).providers[0].provider = tesseract;
-
-    const input: OCRPageInput = { image: {} as unknown as CanvasImageSource, width: 100, height: 100, languages: ['eng'] };
-    const result = await svc.recognizePage(input);
-    expect(tesseract.recognizePage).toHaveBeenCalled();
-    expect(result.text).toBe('text from Tesseract');
+    expect(paddle.recognizePage).toHaveBeenCalled();
+    expect(result.text).toBe('text from PaddleOCR');
   });
 
   it('All tiers fail returns empty result', async () => {
     const cache = makeCache();
     const gemini = new MockProvider('Gemini', true);
-    const tesseract = new MockProvider('Tesseract', true);
+    const paddle = new MockProvider('PaddleOCR', true);
     const svc = new HybridOcrService({ mode: 'auto' as OcrMode, cache, geminiApiKey: 'key' });
     (svc as any).providers[0].provider = gemini;
-    const tesseractIdx = (svc as any).providers.findIndex((p: any) => p.name === 'Tesseract');
-    (svc as any).providers[tesseractIdx].provider = tesseract;
+    const paddleIdx = (svc as any).providers.findIndex((p: any) => p.name === 'PaddleOCR');
+    (svc as any).providers[paddleIdx].provider = paddle;
 
     const input: OCRPageInput = { image: {} as unknown as CanvasImageSource, width: 100, height: 100, languages: ['eng'] };
     const result = await svc.recognizePage(input);

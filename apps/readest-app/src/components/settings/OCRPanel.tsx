@@ -6,12 +6,11 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useEnv } from '@/context/EnvContext';
 import type { SystemSettings } from '@/types/settings';
 
-type OcrMode = 'auto' | 'offline-paddle' | 'offline-tesseract';
+type OcrMode = 'auto' | 'offline-paddle';
 
 const MODE_LABELS: Record<OcrMode, string> = {
-  auto: 'Auto (Gemini → OpenRouter → Tesseract)',
+  auto: 'Auto (Gemini → OpenRouter → PaddleOCR)',
   'offline-paddle': 'Offline Only (PaddleOCR)',
-  'offline-tesseract': 'Offline Legacy (Tesseract)',
 };
 
 interface OCRPanelProps {
@@ -288,8 +287,8 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
 
       {/* Engine badge info */}
       <div className='p-4 border border-base-300 rounded-lg bg-base-200/50 text-sm text-base-content/70'>
-        <p>{_('Engine badge shown on OCR pill: Cached / Gemini / OpenRouter / PaddleOCR / Tesseract')}</p>
-        <p className='mt-2'>{_('Auto mode: tries IndexedDB cache → Gemini → OpenRouter → Tesseract safety net')}</p>
+        <p>{_('Engine badge shown on OCR pill: Cached / Gemini / OpenRouter / PaddleOCR')}</p>
+        <p className='mt-2'>{_('Auto mode: tries IndexedDB cache → Gemini → OpenRouter → PaddleOCR (offline)')}</p>
       </div>
     </div>
   );

@@ -115,7 +115,7 @@ export class OpenRouterOcrProvider implements OCRProvider {
 
       onProgress?.({ id: 'openrouter', status: 'done', progress: 100 });
 
-      return this.buildPageResult(text, input.languages ?? ['eng']);
+      return this.buildPageResult(text, input.languages ?? ['eng'], input.width, input.height);
     } catch (error) {
       clearTimeout(timeoutId);
       throw error;
@@ -145,7 +145,7 @@ export class OpenRouterOcrProvider implements OCRProvider {
     return dataUrl.slice(comma + 1);
   }
 
-  private buildPageResult(text: string, languages: OCRLanguage[]): OCRPageResult {
+  private buildPageResult(text: string, languages: OCRLanguage[], width: number, height: number): OCRPageResult {
     const isArabic = languages.includes('ara');
     const script: OCRScript = isArabic ? 'arabic' : 'latin';
     const dir: OCRDirection = isArabic ? 'rtl' : 'ltr';
@@ -153,18 +153,28 @@ export class OpenRouterOcrProvider implements OCRProvider {
     const words = text
       .split(/\s+/)
       .filter((w) => w.length > 0)
-      .map((w, i) => ({
-        index: i,
-        text: w,
-        bbox: { x0: 0, y0: 0, x1: 0, y1: 0 },
-        confidence: 1.0,
-        paragraphIndex: 0,
-        lineIndex: 0,
-        script,
-        dir,
-      }));
-    const lines = [{ index: 0, text, bbox: { x0: 0, y0: 0, x1: 0, y1: 0 }, paragraphIndex: 0, dir, words }];
-    const paragraphs = [{ index: 0, text, bbox: { x0: 0, y0: 0, x1: 0, y1: 0 }, script, dir, lines }];
+      .map((w, i) => {
+        // Distribute word bounding boxes across the page body (12%–88% height,
+        // 8%–92% width) so isMarginaliaLine never deletes online OCR lines.
+        const col = i % 10;
+        const row = Math.floor(i / 10);
+        const x0 = Math.round(0.08 * width + (col / 10) * 0.84 * width);
+        const x1 = Math.round(x0 + 0.07 * width);
+        const y0 = Math.round(0.12 * height + (row / 10) * 0.76 * height);
+        const y1 = Math.round(y0 + 0.06 * height);
+        return {
+          index: i,
+          text: w,
+          bbox: { x0, y0, x1, y1 },
+          confidence: 1.0,
+          paragraphIndex: 0,
+          lineIndex: 0,
+          script,
+          dir,
+        };
+      });
+    const lines = [{ index: 0, text, bbox: { x0: 0, y0: 0, x1: width, y1: height }, paragraphIndex: 0, dir, words }];
+    const paragraphs = [{ index: 0, text, bbox: { x0: 0, y0: 0, x1: width, y1: height }, script, dir, lines }];
 
     return {
       text,
@@ -172,8 +182,8 @@ export class OpenRouterOcrProvider implements OCRProvider {
       lines,
       paragraphs,
       languages,
-      width: 0,
-      height: 0,
+      width,
+      height,
       ocrVersion: `openrouter-${this.config.model ?? 'google/gemma-3-27b-it:free'}`,
     };
   }

@@ -720,7 +720,7 @@ export interface SystemSettings {
   globalViewSettings: ViewSettings;
 
   // OCR engine settings
-  ocrMode?: 'auto' | 'offline-paddle' | 'offline-tesseract';
+  ocrMode?: 'auto' | 'offline-paddle';
   ocrGeminiApiKey?: string;
   ocrGeminiModel?: string;
   ocrOpenRouterApiKey?: string;
