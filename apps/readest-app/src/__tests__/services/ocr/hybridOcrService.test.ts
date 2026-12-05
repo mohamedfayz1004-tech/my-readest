@@ -1,6 +1,6 @@
 // HybridOcrService tests — 3-tier failover pipeline
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { HybridOcrService, type OcrMode, type OnlineProviderName } from '@/services/ocr/HybridOcrService';
+import { HybridOcrService, type HybridOcrConfig, type OcrMode, type OnlineProviderName } from '@/services/ocr/HybridOcrService';
 import { OCRCache } from '@/services/ocr/indexedDBCache';
 import type { OCRBBox, OCRPageInput, OCRPageResult, OCRProgress } from '@/services/ocr/types';
 
