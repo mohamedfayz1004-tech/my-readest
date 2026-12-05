@@ -1867,4 +1867,16 @@
 }
 
 /* Personal build: hide premium/upgrade upsell UI. */
-[data-premium], [data-upgrade], [data-subscription] { display: none !important; }
+[data-premium],
+[data-upgrade],
+[data-subscription] {
+  display: none !important;
+}
+
+/* .textLayer must establish the containing block for absolutely positioned
+ * OCR paragraph elements using percentage coordinates. inset: 0 makes it fill
+ * its pdf.js canvas parent 1:1 at any screen width or zoom level. */
+.textLayer {
+  position: absolute;
+  inset: 0;
+}

@@ -147,10 +147,13 @@ const makePara = (
     const maxX1 = Math.max(...allBoxes.map((b) => b.x1));
     const maxY1 = Math.max(...allBoxes.map((b) => b.y1));
 
-    para.style.left = `${Math.round(minX0)}px`;
-    para.style.top = `${Math.round(minY0)}px`;
-    para.style.width = `${Math.round(maxX1 - minX0)}px`;
-    para.style.height = `${Math.round(maxY1 - minY0)}px`;
+    // Percentage coordinates relative to the display viewport so the
+    // paragraph scales 1:1 with the rendered PDF page at any screen width
+    // or zoom level. Y=0 is at the TOP of the page (no double Y-flip).
+    para.style.left = `${Math.round((minX0 / displayViewport.width) * 100)}%`;
+    para.style.top = `${Math.round((minY0 / displayViewport.height) * 100)}%`;
+    para.style.width = `${Math.round(((maxX1 - minX0) / displayViewport.width) * 100)}%`;
+    para.style.height = `${Math.round(((maxY1 - minY0) / displayViewport.height) * 100)}%`;
 
     para.dataset['ocrBoxes'] = JSON.stringify(
       allBoxes.map((b) => ({
@@ -164,14 +167,14 @@ const makePara = (
     // Online provider returned paragraphs without real word boxes:
     // distribute cleanly across the page body area (8%–92% height) so no
     // floating text is ever visible on screen.
-    const bodyTop = displayViewport.height * 0.08;
-    const bodyHeight = displayViewport.height * 0.84;
-    const bandHeight = bodyHeight / Math.max(entries.length, 1);
+    const bodyTopPct = 8;
+    const bodyHeightPct = 84;
+    const bandHeightPct = bodyHeightPct / Math.max(entries.length, 1);
     const bandIndex = paraIdx % Math.max(entries.length, 1);
-    para.style.left = `8%`;
-    para.style.top = `${Math.round(bodyTop + bandIndex * bandHeight)}px`;
+    para.style.left = '8%';
+    para.style.top = `${Math.round(bodyTopPct + bandIndex * bandHeightPct)}%`;
     para.style.width = '84%';
-    para.style.height = `${Math.round(bandHeight)}px`;
+    para.style.height = `${Math.round(bandHeightPct)}%`;
   }
 
   return para;
@@ -181,6 +184,27 @@ const makePara = (
 type Entries = Array<{ word: OCRWord; box: OCRBBox }>;
 
 const isArabicWord = (word: OCRWord): boolean => word.script === 'arabic';
+
+/** Engine names whose OCR results already emit words in logical reading order.
+ * Skipping orderLineWords() for these prevents corrupting Arabic RTL order
+ * that the provider already emits correctly. */
+const LOGICAL_ORDER_ENGINES = new Set([
+  'Gemini',
+  'OpenRouter',
+  'Groq',
+  'Mistral',
+  'PaddleOCR',
+  'Cached',
+]);
+
+/** Returns true when the OCR result already has words in logical reading order,
+ * so orderLineWords() should be skipped to avoid reversing correctly-ordered
+ * Arabic words emitted by online providers. */
+const isLogicalOrderResult = (ocrVersion?: string): boolean => {
+  if (!ocrVersion) return false;
+  const engine = ocrVersion.split(':')[0]!;
+  return LOGICAL_ORDER_ENGINES.has(engine);
+};
 
 /**
  * Put an Arabic-dominant line into logical right-to-left order: Arabic runs
@@ -236,8 +260,9 @@ export const buildOCRFragment = (
   if (!words.length || pdfBoxes.length !== words.length) return fragment;
 
   const lang = dominantLang(words);
-  const ordered = orderLineWords(words.map((word, i) => ({ word, box: pdfBoxes[i]! })));
-  const entries = ordered.map((entry) => ({
+  const entries = (isLogicalOrderResult(outcome.result?.ocrVersion)
+    ? words.map((word, i) => ({ word, box: pdfBoxes[i]! }))
+    : orderLineWords(words.map((word, i) => ({ word, box: pdfBoxes[i]! })))).map((entry) => ({
     word: entry.word,
     box: pdfBoxToDisplay(displayViewport, entry.box),
   }));
@@ -245,16 +270,16 @@ export const buildOCRFragment = (
   const marginalLines = new Set<number>();
   if (skipMarginalia) {
     const lines = new Map<number, number[]>();
-    ordered.forEach((entry, i) => {
+    entries.forEach((entry, i) => {
       const indices = lines.get(entry.word.lineIndex);
       if (indices) indices.push(i);
       else lines.set(entry.word.lineIndex, [i]);
     });
     for (const indices of lines.values()) {
-      const lineWords = indices.map((i) => ordered[i]!.word);
+      const lineWords = indices.map((i) => entries[i]!.word);
       const lineBoxes = indices.map((i) => entries[i]!.box);
       if (isMarginaliaLine(lineWords, lineBoxes, displayViewport.height, options)) {
-        for (const i of indices) marginalLines.add(ordered[i]!.word.lineIndex);
+        for (const i of indices) marginalLines.add(entries[i]!.word.lineIndex);
       }
     }
   }

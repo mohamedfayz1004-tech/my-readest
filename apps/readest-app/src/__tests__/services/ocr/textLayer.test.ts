@@ -156,4 +156,57 @@ describe('textLayer', () => {
     expect(paras[0]!.textContent).toBe('p1w0 p1w1 p1w2 p1w3 p1w4');
     expect(paras[1]!.textContent).toBe('p2w0 p2w1 p2w2 p2w3 p2w4');
   });
+
+  it('preserves logical Arabic word order from online providers (no orderLineWords re-sort)', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    // Words already in logical order as emitted by Gemini/OpenRouter/PaddleOCR
+    const arabicWords = [
+      word(0, 'إلى', 0, 'arabic'),
+      word(1, 'عالم', 0, 'arabic'),
+      word(2, 'قريش', 0, 'arabic'),
+    ];
+    const arabicBoxes = [
+      { x0: 60, y0: 0, x1: 90, y1: 10 },
+      { x0: 30, y0: 0, x1: 55, y1: 10 },
+      { x0: 0, y0: 0, x1: 25, y1: 10 },
+    ];
+    // Gemini emits logical order; ocrVersion prefix triggers skip of orderLineWords()
+    const geminiOutcome: OCRPageOutcome = {
+      ...outcome(arabicWords),
+      result: {
+        ...outcome(arabicWords).result!,
+        ocrVersion: 'gemini-3.5-flash-lite',
+      },
+    };
+    const fragment = buildOCRFragment(
+      doc,
+      geminiOutcome,
+      arabicBoxes,
+      viewport,
+      { skipMarginalia: false },
+    );
+    const para = fragment.querySelector<HTMLElement>('p.ocr-paragraph')!;
+    // Logical order preserved: "إلى عالم قريش" (NOT "قريش عالم إلى")
+    expect(para.textContent).toBe('إلى عالم قريش');
+  });
+
+  it('uses percentage coordinates with Y=0 at top of page', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    // Normalized ymin=100, ymax=200 on a 1000px-tall viewport → top: 10%, height: 10%
+    const tallViewport = { ...viewport, width: 1000, height: 1000 };
+    const words = [word(0, 'Hello', 0, 'latin')];
+    const boxes = [{ x0: 100, y0: 100, x1: 400, y1: 200 }];
+    const fragment = buildOCRFragment(
+      doc,
+      outcome(words),
+      boxes,
+      tallViewport,
+      { skipMarginalia: false },
+    );
+    const para = fragment.querySelector<HTMLElement>('p.ocr-paragraph')!;
+    expect(para.style.top).toBe('10%');
+    expect(para.style.height).toBe('10%');
+    expect(para.style.left).toBe('10%');
+    expect(para.style.width).toBe('30%');
+  });
 });

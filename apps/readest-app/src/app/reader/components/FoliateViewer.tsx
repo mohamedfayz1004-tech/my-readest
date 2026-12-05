@@ -628,7 +628,7 @@ const FoliateViewer: React.FC<{
         const cachedEngine = (cached.result?.ocrVersion?.split(':')[0] ??
           undefined) as
           | 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | undefined;
-        setCapsuleStatus({ text: 'Ready', error: false, progress: 100, engine: cachedEngine });
+        setCapsuleStatus({ text: 'Ready', error: false, progress: 100, engine: cachedEngine, fallbackReason: undefined });
         setCapsuleOpen(false);
         const page = (await book.getPDFPage!(sectionIndex)) as {
           getViewport: (p: {
@@ -745,7 +745,7 @@ const FoliateViewer: React.FC<{
             ?.split(':')[0] as
             | 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR'
             | undefined;
-          setCapsuleStatus({ text: 'Ready', error: false, progress: 100, engine });
+          setCapsuleStatus({ text: 'Ready', error: false, progress: 100, engine, fallbackReason: undefined });
           setCapsuleOpen(false);
           return true;
         });
@@ -2423,7 +2423,7 @@ const FoliateViewer: React.FC<{
                 <span className='text-success'>✓</span>
                 <span className='font-medium text-base-content'>OCR</span>
                 <span className='text-base-content/60 text-[10px] tabular-nums shrink-0 whitespace-nowrap'>
-                  {capsuleStatus.engine ?? '—'}
+                  {capsuleStatus.engine ?? 'Waiting…'}
                 </span>
               </>
             ) : (
@@ -2431,7 +2431,7 @@ const FoliateViewer: React.FC<{
                 <span className='text-error'>!</span>
                 <span className='font-medium text-base-content'>OCR</span>
                 <span className='text-base-content/60 text-[10px] tabular-nums shrink-0 whitespace-nowrap'>
-                  {capsuleStatus?.engine ?? '—'}
+                  {capsuleStatus?.engine ?? 'Waiting…'}
                 </span>
               </>
             )}
@@ -2496,7 +2496,7 @@ const FoliateViewer: React.FC<{
                         capsuleStatus.progress >= 100 ? 'text-success' : 'text-warning',
                       )}
                     >
-                      {capsuleStatus.engine ?? '—'}
+                      {capsuleStatus.engine ?? 'Waiting…'}
                     </span>
                   </div>
                   <span className='text-xs text-base-content/50 whitespace-normal break-words leading-none'>
