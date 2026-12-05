@@ -635,8 +635,8 @@ const FoliateViewer: React.FC<{
         }) => import('@/services/ocr/ocrGeometry').ViewportLike;
       };
       const vp =
-        (doc as { __ocrDisplayViewport?: never }).__ocrDisplayViewport ??
-        page.getViewport({ scale: 1, rotation: 0 });
+        (doc as { __ocrDisplayViewport?: import('@/services/ocr/ocrGeometry').ViewportLike })
+          .__ocrDisplayViewport ?? page.getViewport({ scale: 1, rotation: 0 });
       injectOCRSpans(
         doc,
         { source: 'ocr', profile: { class: 'empty' } as never, result: entry.result },
@@ -690,8 +690,8 @@ const FoliateViewer: React.FC<{
           }) => import('@/services/ocr/ocrGeometry').ViewportLike;
         };
         const vp =
-          (doc as { __ocrDisplayViewport?: never }).__ocrDisplayViewport ??
-          page.getViewport({ scale: 1, rotation: 0 });
+          (doc as { __ocrDisplayViewport?: import('@/services/ocr/ocrGeometry').ViewportLike })
+            .__ocrDisplayViewport ?? page.getViewport({ scale: 1, rotation: 0 });
         return injectOCRSpans(
           doc,
           { source: 'ocr', profile: { class: 'empty' } as never, result: cached.result },

@@ -248,6 +248,16 @@ export const orderLineWords = <T extends { word: OCRWord; box: OCRBBox }>(
   return ordered;
 };
 
+/** Returns true when the OCR result already has words in logical reading order,
+ * so orderLineWords() should be skipped to avoid reversing correctly-ordered
+ * Arabic words emitted by online providers. Keys off ocrVersion (engine name)
+ * matching anywhere in the string, so Cached:Gemini:… and bare model names
+ * are both handled. */
+export const isLogicalOrderResult = (ocrVersion?: string): boolean => {
+  if (!ocrVersion) return false;
+  return /gemini|openrouter|groq|mistral|paddle/i.test(ocrVersion);
+};
+
 /** Build a detached fragment; pure with respect to the live document. */
 export const buildOCRFragment = (
   doc: Document,
@@ -262,7 +272,10 @@ export const buildOCRFragment = (
 
   const lang = dominantLang(words);
   const entries0 = words.map((word, i) => ({ word, box: pdfBoxes[i]! }));
-  const ordered = outcome.result?.logicalOrder ? entries0 : orderLineWords(entries0);
+  const ordered =
+    outcome.result?.logicalOrder || isLogicalOrderResult(outcome.result?.ocrVersion)
+      ? entries0
+      : orderLineWords(entries0);
   const entries = ordered.map((entry) => ({
     word: entry.word,
     box: pdfBoxToDisplay(displayViewport, entry.box),
