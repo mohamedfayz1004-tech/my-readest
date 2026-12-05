@@ -18,10 +18,11 @@ const EN_DICT = '/ocr/paddle/en_dict.txt';
 // Remote sources (HuggingFace + jsDelivr CDN) for on-demand download when
 // models are not present locally (Android APK keeps libreadestlib.so small by
 // not embedding 35+ MB of ONNX/WASM binaries).
-const DET_MODEL_REMOTE = 'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/ch_PP-OCRv4_det_infer.onnx';
-const REC_AR_MODEL_REMOTE = 'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/rec/arabic/rec.onnx';
-const REC_EN_MODEL_REMOTE = 'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/en_PP-OCRv4_rec_infer.onnx';
-const ORT_WASM_REMOTE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm';
+// All URLs verified HTTP 200 with content-length > 4 MB.
+const DET_MODEL_REMOTE = 'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/v2/det/mobile.onnx';
+const REC_AR_MODEL_REMOTE = 'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/rec/arabic/model.onnx';
+const REC_EN_MODEL_REMOTE = 'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/rec/english/model.onnx';
+const ORT_WASM_REMOTE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.wasm';
 
 const CACHE_NAME = 'winner-reader-ocr-models-v1';
 const MODEL_CACHE_KEYS = ['det.onnx', 'rec_ar.onnx', 'rec_en.onnx', 'ort-wasm-simd-threaded.wasm'];
@@ -155,8 +156,19 @@ export class PaddleOcrProvider implements OCRProvider {
     }
   }
 
+  /** Alias for areModelsCached(), used by the OCR settings UI. */
+  async isOfflinePackReady(): Promise<boolean> {
+    return this.areModelsCached();
+  }
+
   /** Download all OCR models (ONNX + WASM) from remote sources and cache them permanently.
-   *  Reports progress via `onProgress(loaded, total)` for each file. */
+   *  Reports progress via `onProgress(file, loaded, total)` for each file. */
+  async downloadOfflinePack(onProgress?: (file: string, loaded: number, total: number) => void): Promise<void> {
+    return this.downloadModels(onProgress);
+  }
+
+  /** Download all OCR models (ONNX + WASM) from remote sources and cache them permanently.
+   *  Reports progress via `onProgress(file, loaded, total)` for each file. */
   async downloadModels(onProgress?: (file: string, loaded: number, total: number) => void): Promise<void> {
     const files = [
       { name: 'det.onnx', url: DET_MODEL_REMOTE, key: 'det.onnx' },
@@ -439,7 +451,7 @@ export class PaddleOcrProvider implements OCRProvider {
         // Pre-warm the Cache API for offline detection; onnxruntime loads the
         // WASM binary from the CDN URL below on first use.
         await fetchModel(ORT_WASM_REMOTE, 'ort-wasm-simd-threaded.wasm');
-        this.ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/';
+        this.ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
 
         this.ort.env.wasm.numThreads = 1;
 
