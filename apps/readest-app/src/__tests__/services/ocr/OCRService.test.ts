@@ -171,4 +171,29 @@ describe('recognizePage', () => {
     expect(box?.x0).toBe(20);
     expect(box?.x1).toBe(60);
   });
+
+  it('preserves engine prefix in ocrVersion through mapResult (Gemini:…)', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: () => {},
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        data: new Uint8ClampedArray(w * h * 4).fill(0),
+      }),
+    } as unknown as CanvasRenderingContext2D);
+    const provider = makeProvider(
+      vi.fn(async () => ({
+        ...resultWithWord(),
+        ocrVersion: 'Gemini:gemini-3.5-flash-lite',
+      })),
+    );
+    const outcome = await recognizePage({
+      doc,
+      pageNumber: 1,
+      textItems: [],
+      expectedScripts: ['arabic'],
+      provider,
+    });
+    expect(outcome.source).toBe('ocr');
+    expect(outcome.result?.ocrVersion).toBe('Gemini:gemini-3.5-flash-lite');
+    expect(outcome.result?.ocrVersion).toMatch(/^Gemini:/);
+  });
 });
