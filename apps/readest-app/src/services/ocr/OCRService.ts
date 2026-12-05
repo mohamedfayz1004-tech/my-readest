@@ -5,9 +5,15 @@
 // modified, and results live in the separate removable cache.
 
 import { OCR_ASSETS } from './ocrAssets';
+import { collectTextItemsFromPage } from './textLayer';
 import { canvasBoxToPdf, canvasBoxToDisplay, type ViewportLike } from './ocrGeometry';
 import { profileTextLayer, TEXT_LAYER_THRESHOLDS } from './scannedPage';
-import { inkRatioFromCanvas, renderPageToCanvas, type PdfDocLike } from './pdfRender';
+import {
+  inkRatioFromCanvas,
+  preprocessForOcr,
+  renderPageToCanvas,
+  type PdfDocLike,
+} from './pdfRender';
 import type {
   OCRBBox,
   OCRLanguage,
@@ -81,7 +87,9 @@ const mapResult = (
 
 export const recognizePage = async (params: RecognizePageParams): Promise<OCRPageOutcome> => {
   if (!params.doc) {
-    throw new Error('OCR: pdf document is undefined — recognizePage called without a PDFDocumentProxy');
+    throw new Error(
+      'OCR: pdf document is undefined — recognizePage called without a PDFDocumentProxy',
+    );
   }
   const scale = params.scale ?? DEFAULT_SCALE;
   const dpr = params.dpr ?? DEFAULT_DPR;
@@ -124,11 +132,13 @@ export const recognizePage = async (params: RecognizePageParams): Promise<OCRPag
         height: canvas.height,
         languages,
         signal: params.signal,
+        bookHash: params.bookHash,
+        pageNumber: params.pageNumber,
       },
       params.onProgress,
     );
     const mapped = mapResult(
-      { ...result, ocrVersion: OCR_ASSETS.version },
+      { ...result, ocrVersion: result.ocrVersion || OCR_ASSETS.version },
       viewport,
       params.displayViewport,
     );
@@ -169,13 +179,32 @@ interface CachedPDFPage {
  */
 export const recognizePDFPage = async (params: RecognizePageParams): Promise<OCRPDFPageOutcome> => {
   if (!params.doc) {
-    throw new Error('OCR: pdf document is undefined — recognizePDFPage called without a PDFDocumentProxy');
+    throw new Error(
+      'OCR: pdf document is undefined — recognizePDFPage called without a PDFDocumentProxy',
+    );
   }
   const baseScale = params.scale ?? DEFAULT_SCALE;
   const dpr = params.dpr ?? DEFAULT_DPR;
   const rotation = params.rotation ?? 0;
   const page = await params.doc.getPage(params.pageNumber);
   const baseViewport = page.getViewport({ scale: baseScale * dpr, rotation });
+
+  let textItems = params.textItems;
+  if (!textItems.length) {
+    try {
+      const p = page as unknown as {
+        getTextContent?: () => Promise<{
+          items: Array<{ str: string; transform?: number[]; width?: number; height?: number }>;
+        }>;
+      };
+      if (typeof p.getTextContent === 'function') {
+        textItems = await collectTextItemsFromPage(p as never, baseViewport as never);
+      }
+    } catch {
+      // scanned page or unavailable text API — keep []
+    }
+  }
+
   const longest = Math.max(baseViewport.width, baseViewport.height);
   const scale = longest > OCR_MAX_EDGE ? baseScale * (OCR_MAX_EDGE / longest) : baseScale;
 
@@ -191,7 +220,7 @@ export const recognizePDFPage = async (params: RecognizePageParams): Promise<OCR
     const cssScale = scale * dpr;
     const pageArea = { width: viewport.width / cssScale, height: viewport.height / cssScale };
     const profile = profileTextLayer({
-      items: params.textItems,
+      items: textItems,
       pageArea,
       inkRatio: inkRatioFromCanvas(canvas),
       expectedScripts: params.expectedScripts,
@@ -219,6 +248,8 @@ export const recognizePDFPage = async (params: RecognizePageParams): Promise<OCR
     }
 
     const languages = languagesFor(params.expectedScripts, params.languages);
+    // Preprocess the canvas for OCR: grayscale, contrast stretch, white margin.
+    preprocessForOcr(canvas!);
     try {
       const result = await params.provider.recognizePage(
         {
@@ -227,12 +258,14 @@ export const recognizePDFPage = async (params: RecognizePageParams): Promise<OCR
           height: canvas.height,
           languages,
           signal: params.signal,
+          bookHash: params.bookHash,
+          pageNumber: params.pageNumber,
         },
         params.onProgress,
       );
       const pdfBoxes = result.words.map((word) => canvasBoxToPdf(viewport, word.bbox));
       const mapped = mapResult(
-        { ...result, ocrVersion: OCR_ASSETS.version },
+        { ...result, ocrVersion: result.ocrVersion || OCR_ASSETS.version },
         viewport,
         params.displayViewport,
       );

@@ -4,8 +4,21 @@
 // with the page PNG as inline_data. Falls through on 401/429/5xx/network errors,
 // recording a 5-minute cooldown on 429 so batch pages don't stall retrying.
 
-import type { OCRBBox, OCRLanguage, OCRDirection, OCRPageInput, OCRPageResult, OCRParagraph, OCRProgress, OCRProvider, OCRScript, OCRWord, OCRLine } from './types';
+import type {
+  OCRBBox,
+  OCRLanguage,
+  OCRDirection,
+  OCRPageInput,
+  OCRPageResult,
+  OCRParagraph,
+  OCRProgress,
+  OCRProvider,
+  OCRScript,
+  OCRWord,
+  OCRLine,
+} from './types';
 import { buildOnlineOcrPrompt } from './onlineOcrPrompt';
+import { normalizeOnlineBoxes } from './onlineBoxes';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
@@ -51,7 +64,9 @@ export class GeminiOcrProvider implements OCRProvider {
     if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
     const model = this.config.model ?? GEMINI_MODEL;
     if (this.isInCooldown(model)) {
-      throw new Error(`Gemini provider in cooldown until ${new Date(this.cooldowns.get(model)!.until).toISOString()}`);
+      throw new Error(
+        `Gemini provider in cooldown until ${new Date(this.cooldowns.get(model)!.until).toISOString()}`,
+      );
     }
 
     const imageData = await this.canvasToDataUrl(input.image, input.width, input.height);
@@ -77,10 +92,7 @@ export class GeminiOcrProvider implements OCRProvider {
         body: JSON.stringify({
           contents: [
             {
-              parts: [
-                { text: prompt },
-                { inlineData: { mimeType: 'image/png', data: imageData } },
-              ],
+              parts: [{ text: prompt }, { inlineData: { mimeType: 'image/png', data: imageData } }],
             },
           ],
           generationConfig: {
@@ -96,7 +108,9 @@ export class GeminiOcrProvider implements OCRProvider {
 
       if (response.status === 429 || response.status === 503) {
         this.recordCooldown(model);
-        throw new Error(`Gemini ${response.status === 503 ? 'unavailable (503)' : 'rate limited (429)'}`);
+        throw new Error(
+          `Gemini ${response.status === 503 ? 'unavailable (503)' : 'rate limited (429)'}`,
+        );
       }
       if (response.status === 401) {
         this.clearCooldown(model);
@@ -120,7 +134,12 @@ export class GeminiOcrProvider implements OCRProvider {
       onProgress?.({ id: 'gemini', status: 'done', progress: 100 });
 
       const blocks = this.parseJsonBlocks(text);
-      return this.buildPageResultFromBlocks(blocks, input.languages ?? ['eng'], input.width, input.height);
+      return this.buildPageResultFromBlocks(
+        blocks,
+        input.languages ?? ['eng'],
+        input.width,
+        input.height,
+      );
     } catch (error) {
       clearTimeout(timeoutId);
       throw error;
@@ -172,35 +191,36 @@ export class GeminiOcrProvider implements OCRProvider {
     const script: OCRScript = isArabic ? 'arabic' : 'latin';
     const dir: OCRDirection = isArabic ? 'rtl' : 'ltr';
 
-    const clamp = (v: number) => Math.max(0, Math.min(1000, v));
-    const toPx = (box: [number, number, number, number]): OCRBBox => {
-      const ymin = clamp(box[0]);
-      const xmin = clamp(box[1]);
-      const ymax = clamp(box[2]);
-      const xmax = clamp(box[3]);
-      return {
-        x0: Math.round((xmin / 1000) * width),
-        y0: Math.round((ymin / 1000) * height),
-        x1: Math.round((xmax / 1000) * width),
-        y1: Math.round((ymax / 1000) * height),
-      };
-    };
+    const pxBoxes = normalizeOnlineBoxes(
+      blocks.map((b) => b.box),
+      width,
+      height,
+      true, // Gemini: forcePermille=true
+    );
 
     const allWords: OCRWord[] = [];
     const allLines: OCRLine[] = [];
     let wordIndex = 0;
     let lineIndex = 0;
 
-    for (const block of blocks) {
-      const bbox = toPx(block.box);
+    for (let bi = 0; bi < blocks.length; bi++) {
+      const block = blocks[bi]!;
+      const bbox = pxBoxes[bi]!;
       const parts = block.text.split(/\s+/).filter((w) => w.length > 0);
       if (parts.length === 0) continue;
 
+      const span = bbox.x1 - bbox.x0;
       const words: OCRWord[] = parts.map((w, i) => {
         const fracStart = i / Math.max(parts.length, 1);
         const fracEnd = (i + 1) / Math.max(parts.length, 1);
-        const w0 = bbox.x0 + Math.round((bbox.x1 - bbox.x0) * fracStart);
-        const w1 = bbox.x0 + Math.round((bbox.x1 - bbox.x0) * fracEnd);
+        const w0 =
+          dir === 'rtl'
+            ? bbox.x1 - Math.round(span * fracEnd)
+            : bbox.x0 + Math.round(span * fracStart);
+        const w1 =
+          dir === 'rtl'
+            ? bbox.x1 - Math.round(span * fracStart)
+            : bbox.x0 + Math.round(span * fracEnd);
         return {
           index: wordIndex++,
           text: w,
@@ -291,6 +311,7 @@ export class GeminiOcrProvider implements OCRProvider {
       width,
       height,
       ocrVersion: 'gemini-3.5-flash-lite',
+      logicalOrder: true,
     };
   }
 
@@ -302,7 +323,11 @@ export class GeminiOcrProvider implements OCRProvider {
     this.cooldowns.clear();
   }
 
-  private async canvasToDataUrl(image: CanvasImageSource, width: number, height: number): Promise<string> {
+  private async canvasToDataUrl(
+    image: CanvasImageSource,
+    width: number,
+    height: number,
+  ): Promise<string> {
     const canvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
     if (!canvas) throw new Error('GeminiOcr: cannot create canvas');
 

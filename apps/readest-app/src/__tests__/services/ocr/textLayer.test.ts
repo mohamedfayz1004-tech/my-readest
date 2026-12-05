@@ -178,13 +178,9 @@ describe('textLayer', () => {
         ocrVersion: 'gemini-3.5-flash-lite',
       },
     };
-    const fragment = buildOCRFragment(
-      doc,
-      geminiOutcome,
-      arabicBoxes,
-      viewport,
-      { skipMarginalia: false },
-    );
+    const fragment = buildOCRFragment(doc, geminiOutcome, arabicBoxes, viewport, {
+      skipMarginalia: false,
+    });
     const para = fragment.querySelector<HTMLElement>('p.ocr-paragraph')!;
     // Logical order preserved: "إلى عالم قريش" (NOT "قريش عالم إلى")
     expect(para.textContent).toBe('إلى عالم قريش');
@@ -196,17 +192,52 @@ describe('textLayer', () => {
     const tallViewport = { ...viewport, width: 1000, height: 1000 };
     const words = [word(0, 'Hello', 0, 'latin')];
     const boxes = [{ x0: 100, y0: 100, x1: 400, y1: 200 }];
-    const fragment = buildOCRFragment(
-      doc,
-      outcome(words),
-      boxes,
-      tallViewport,
-      { skipMarginalia: false },
-    );
+    const fragment = buildOCRFragment(doc, outcome(words), boxes, tallViewport, {
+      skipMarginalia: false,
+    });
     const para = fragment.querySelector<HTMLElement>('p.ocr-paragraph')!;
     expect(para.style.top).toBe('10%');
     expect(para.style.height).toBe('10%');
     expect(para.style.left).toBe('10%');
     expect(para.style.width).toBe('30%');
+  });
+
+  it('preserves provider logical order when logicalOrder is set', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    const words = [
+      word(0, 'الفصل', 0, 'arabic'),
+      word(1, 'الثاني', 0, 'arabic'),
+      word(2, '3', 0, 'latin'),
+    ];
+    const ws = words.map((w, i) => ({
+      ...w,
+      bbox: { x0: (2 - i) * 15, y0: 0, x1: (2 - i) * 15 + 12, y1: 10 },
+    }));
+    const o = outcome(ws);
+    o.result!.logicalOrder = true;
+    const fragment = buildOCRFragment(
+      doc,
+      o,
+      ws.map((w) => w.bbox),
+      viewport,
+      { skipMarginalia: false },
+    );
+    expect(fragment.querySelector('[data-ocr-para]')!.textContent).toBe('الفصل الثاني 3');
+  });
+
+  it('positions paragraphs with percentage coordinates', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    const fragment = buildOCRFragment(
+      doc,
+      outcome([word(0, 'Hello', 0, 'latin')]),
+      [{ x0: 0, y0: 0, x1: 50, y1: 25 }],
+      viewport,
+      { skipMarginalia: false },
+    );
+    const p = fragment.querySelector<HTMLElement>('[data-ocr-para]')!;
+    expect(p.style.left).toBe('0%');
+    expect(p.style.top).toBe('0%');
+    expect(p.style.width).toBe('50%');
+    expect(p.style.height).toBe('25%');
   });
 });

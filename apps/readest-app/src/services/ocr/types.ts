@@ -61,6 +61,8 @@ export interface OCRPageResult {
   width: number;
   height: number;
   ocrVersion: string;
+  /** Provider guarantees words are already in logical reading order; skip geometric re-sorting. */
+  logicalOrder?: boolean;
 }
 
 export type OCRProgressStatus =

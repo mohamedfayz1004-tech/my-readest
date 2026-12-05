@@ -40,6 +40,9 @@ const CONTROL = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu;
 const WHITESPACE = /\s/gu;
 const PRESENTATION_FORMS = /[\uFB50-\uFDFF\uFE70-\uFEFF]/gu;
 const ARABIC_TOKEN = /\p{Script=Arabic}/gu;
+// Non-global variant for .test() — avoids lastIndex state leaking between calls
+// (the /g flag on ARABIC_TOKEN causes skip-matching on repeated invocations).
+const HAS_ARABIC = /\p{Script=Arabic}/u;
 
 const SCRIPT_PATTERNS = {
   arabic: /\p{Script=Arabic}/gu,
@@ -112,7 +115,7 @@ export const orderScore = (items: TextLayerItem[]): number => {
 
 /** Fraction of same-line Arabic item pairs whose x increases (visual LTR). */
 export const arabicLtrRunRatio = (items: TextLayerItem[]): number => {
-  const arabic = items.filter((item) => ARABIC_TOKEN.test(item.str));
+  const arabic = items.filter((item) => HAS_ARABIC.test(item.str));
   if (arabic.length < 2) return 0;
   let pairs = 0;
   let ltr = 0;
@@ -205,7 +208,7 @@ export const profileTextLayer = (input: ProfileInput): TextLayerProfile => {
   }));
   const arabicTokens = text
     .split(WHITESPACE)
-    .filter((word) => word.length > 0 && ARABIC_TOKEN.test(word));
+    .filter((word) => word.length > 0 && HAS_ARABIC.test(word));
   const arabicAvgTokenLength =
     arabicTokens.length === 0
       ? 0

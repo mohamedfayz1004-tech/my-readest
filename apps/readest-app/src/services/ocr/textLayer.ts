@@ -8,7 +8,6 @@
 // per-word boxes stored as `data-ocr-boxes` JSON. No `position: absolute` spans.
 
 import type { OCRBBox, OCRPageOutcome, OCRWord, TextLayerItem } from './types';
-import type { PageArea } from './scannedPage';
 import { pdfBoxToDisplay, type ViewportLike } from './ocrGeometry';
 
 export const dominantLang = (words: readonly OCRWord[]): 'ar' | 'en' => {
@@ -42,38 +41,44 @@ export const collectTextItems = (doc: Document): TextLayerItem[] => {
 
 /** Text items from pdf.js's `page.getTextContent()`, avoiding DOM race
  * conditions where `.textLayer` spans haven't rendered yet. Transform items
- * ([xScale, 0, 0, yScale, x, y]) into viewport CSS-px TextLayerItems.
- * Falls back to reading `.textLayer` from `doc` when `page.getTextContent`
- * is unavailable (native Android PDF path) or returns empty items. */
+ * from PDF user space (bottom-left origin) into viewport CSS-px TextLayerItems
+ * with Y=0 at the top of the page. */
 export const collectTextItemsFromPage = async (
-  page: { getTextContent?: () => Promise<{ items: Array<{ str: string; transform: number[] }> }> },
-  pageArea: PageArea,
-  doc?: Document,
+  page: {
+    getTextContent: () => Promise<{
+      items: Array<{ str: string; transform?: number[]; width?: number; height?: number }>;
+    }>;
+  },
+  viewport: {
+    width: number;
+    height: number;
+    scale?: number;
+    convertToViewportPoint?: (x: number, y: number) => number[];
+  },
 ): Promise<TextLayerItem[]> => {
-  if (page.getTextContent) {
-    const { items } = await page.getTextContent();
-    if (items.length > 0) {
-      return items.map((item) => {
-        const [xScale, , yScale, , tx, ty] = item.transform ?? [1, 0, 0, 1, 0, 0];
-        const width = pageArea.width;
-        const height = pageArea.height;
-        return {
-          str: item.str ?? '',
-          x: (tx ?? 0) * width,
-          y: (ty ?? 0) * height,
-          width: Math.abs(xScale ?? 1) * width,
-          height: Math.abs(yScale ?? 1) * height,
-        };
-      });
+  const { items } = await page.getTextContent();
+  const scale = viewport.scale ?? 1;
+  const out: TextLayerItem[] = [];
+  for (const item of items) {
+    const str = item.str ?? '';
+    if (!str) continue;
+    const t = item.transform ?? [1, 0, 0, 1, 0, 0];
+    const fontH = Math.hypot(t[2] ?? 0, t[3] ?? 0) || Math.abs(t[3] ?? 1) || 1;
+    const w = Math.max((item.width ?? 0) * scale, 1);
+    const h = Math.max((item.height ?? fontH) * scale, 1);
+    let x: number;
+    let yTop: number;
+    if (viewport.convertToViewportPoint) {
+      const pt = viewport.convertToViewportPoint(t[4] ?? 0, t[5] ?? 0);
+      x = pt[0] ?? 0;
+      yTop = pt[1] ?? 0;
+    } else {
+      x = (t[4] ?? 0) * scale;
+      yTop = viewport.height - (t[5] ?? 0) * scale;
     }
+    out.push({ str, x, y: yTop - h, width: w, height: h });
   }
-  // Native Android PDF path: page.getTextContent is not implemented.
-  // Read real text items from the rendered DOM .textLayer instead.
-  if (doc) {
-    const domItems = collectTextItems(doc);
-    if (domItems.length > 0) return domItems;
-  }
-  return [];
+  return out;
 };
 
 /** Page-number-like line: optional brackets/dashes around Arabic or Western digits. */
@@ -164,10 +169,13 @@ const makePara = (
     // Percentage coordinates relative to the display viewport so the
     // paragraph scales 1:1 with the rendered PDF page at any screen width
     // or zoom level. Y=0 is at the TOP of the page (no double Y-flip).
-    para.style.left = `${Math.round((minX0 / displayViewport.width) * 100)}%`;
-    para.style.top = `${Math.round((minY0 / displayViewport.height) * 100)}%`;
-    para.style.width = `${Math.round(((maxX1 - minX0) / displayViewport.width) * 100)}%`;
-    para.style.height = `${Math.round(((maxY1 - minY0) / displayViewport.height) * 100)}%`;
+    const pct = (v: number, total: number) => `${(v / Math.max(total, 1)) * 100}%`;
+    para.style.left = pct(minX0, displayViewport.width);
+    para.style.top = pct(minY0, displayViewport.height);
+    para.style.width = pct(maxX1 - minX0, displayViewport.width);
+    para.style.height = pct(maxY1 - minY0, displayViewport.height);
+    const nLines = new Set(entries.map((e) => e.word.lineIndex)).size || 1;
+    para.style.fontSize = `${Math.max(6, (maxY1 - minY0) / nLines / 1.25)}px`;
 
     para.dataset['ocrBoxes'] = JSON.stringify(
       allBoxes.map((b) => ({
@@ -198,27 +206,6 @@ const makePara = (
 type Entries = Array<{ word: OCRWord; box: OCRBBox }>;
 
 const isArabicWord = (word: OCRWord): boolean => word.script === 'arabic';
-
-/** Engine names whose OCR results already emit words in logical reading order.
- * Skipping orderLineWords() for these prevents corrupting Arabic RTL order
- * that the provider already emits correctly. */
-const LOGICAL_ORDER_ENGINES = new Set([
-  'Gemini',
-  'OpenRouter',
-  'Groq',
-  'Mistral',
-  'PaddleOCR',
-  'Cached',
-]);
-
-/** Returns true when the OCR result already has words in logical reading order,
- * so orderLineWords() should be skipped to avoid reversing correctly-ordered
- * Arabic words emitted by online providers. */
-const isLogicalOrderResult = (ocrVersion?: string): boolean => {
-  if (!ocrVersion) return false;
-  const engine = ocrVersion.split(':')[0]!;
-  return LOGICAL_ORDER_ENGINES.has(engine);
-};
 
 /**
  * Put an Arabic-dominant line into logical right-to-left order: Arabic runs
@@ -274,9 +261,9 @@ export const buildOCRFragment = (
   if (!words.length || pdfBoxes.length !== words.length) return fragment;
 
   const lang = dominantLang(words);
-  const entries = (isLogicalOrderResult(outcome.result?.ocrVersion)
-    ? words.map((word, i) => ({ word, box: pdfBoxes[i]! }))
-    : orderLineWords(words.map((word, i) => ({ word, box: pdfBoxes[i]! })))).map((entry) => ({
+  const entries0 = words.map((word, i) => ({ word, box: pdfBoxes[i]! }));
+  const ordered = outcome.result?.logicalOrder ? entries0 : orderLineWords(entries0);
+  const entries = ordered.map((entry) => ({
     word: entry.word,
     box: pdfBoxToDisplay(displayViewport, entry.box),
   }));

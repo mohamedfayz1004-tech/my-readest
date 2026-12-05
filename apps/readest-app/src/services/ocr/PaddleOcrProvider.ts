@@ -10,7 +10,15 @@
 //   4. Arabic RTL line reversal for proper logical reading order
 
 // @ts-ignore - onnxruntime-web types may not be installed; dynamic import handles runtime
-import type { OCRDirection, OCRPageInput, OCRPageResult, OCRProgress, OCRProvider, OCRScript, OCRWord } from './types';
+import type {
+  OCRDirection,
+  OCRPageInput,
+  OCRPageResult,
+  OCRProgress,
+  OCRProvider,
+  OCRScript,
+  OCRWord,
+} from './types';
 
 const AR_DICT = '/ocr/paddle/arabic_dict.txt';
 const EN_DICT = '/ocr/paddle/en_dict.txt';
@@ -19,10 +27,14 @@ const EN_DICT = '/ocr/paddle/en_dict.txt';
 // models are not present locally (Android APK keeps libreadestlib.so small by
 // not embedding 35+ MB of ONNX/WASM binaries).
 // All URLs verified HTTP 200 with content-length > 4 MB.
-const DET_MODEL_REMOTE = 'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/v2/det/mobile.onnx';
-const REC_AR_MODEL_REMOTE = 'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/rec/arabic/model.onnx';
-const REC_EN_MODEL_REMOTE = 'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/rec/english/model.onnx';
-const ORT_WASM_REMOTE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.wasm';
+const DET_MODEL_REMOTE =
+  'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/v2/det/mobile.onnx';
+const REC_AR_MODEL_REMOTE =
+  'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/rec/arabic/model.onnx';
+const REC_EN_MODEL_REMOTE =
+  'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/rec/english/model.onnx';
+const ORT_WASM_REMOTE =
+  'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.wasm';
 
 const CACHE_NAME = 'winner-reader-ocr-models-v1';
 const MODEL_CACHE_KEYS = ['det.onnx', 'rec_ar.onnx', 'rec_en.onnx', 'ort-wasm-simd-threaded.wasm'];
@@ -33,7 +45,9 @@ const REC_INPUT_HEIGHT = 48;
 const REC_INPUT_WIDTH = 320;
 // DBNet max edge: longest side ≤ 960, dimensions rounded to multiple of 32
 const DET_MAX_EDGE = 960;
-const DET_THRESH = 0.03;
+const DET_THRESH = 0.3;
+const DET_BOX_SCORE_THRESH = 0.5;
+const DET_UNCLIP_RATIO = 1.5;
 const DET_BOX_MIN_AREA = 100;
 
 type OrtSession = any;
@@ -68,22 +82,32 @@ async function ocrCacheGet(key: string): Promise<ArrayBuffer | null> {
 async function ocrCacheSet(key: string, buffer: ArrayBuffer): Promise<void> {
   try {
     const cache = await ocrCacheOpen();
-    await cache.put(key, new Response(buffer, { headers: { 'Content-Type': 'application/octet-stream' } }));
+    await cache.put(
+      key,
+      new Response(buffer, { headers: { 'Content-Type': 'application/octet-stream' } }),
+    );
   } catch (_) {
     // Best-effort cache; models will just re-download next time.
   }
 }
 
-async function fetchModel(url: string, cacheKey: string, onProgress?: (loaded: number, total: number) => void): Promise<ArrayBuffer> {
+async function fetchModel(
+  url: string,
+  cacheKey: string,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<ArrayBuffer> {
   // Try cache first
   const cached = await ocrCacheGet(cacheKey);
   if (cached) return cached;
 
   // Remote download with progress
   const response = await fetch(url, { cache: 'no-store' });
-  if (!response.ok) throw new Error(`Failed to download ${cacheKey}: ${response.status} ${response.statusText}`);
+  if (!response.ok)
+    throw new Error(`Failed to download ${cacheKey}: ${response.status} ${response.statusText}`);
 
-  const total = response.headers.get('content-length') ? Number(response.headers.get('content-length')) : 0;
+  const total = response.headers.get('content-length')
+    ? Number(response.headers.get('content-length'))
+    : 0;
   const reader = response.body!.getReader();
   const chunks: Uint8Array[] = [];
   let loaded = 0;
@@ -139,8 +163,7 @@ export class PaddleOcrProvider implements OCRProvider {
   private ort: OrtSession | null = null;
   private initPromise: Promise<void> | null = null;
 
-  constructor(_config: PaddleOcrConfig = {}) {
-  }
+  constructor(_config: PaddleOcrConfig = {}) {}
 
   /** Check if all OCR models are already cached in the browser Cache API. */
   async areModelsCached(): Promise<boolean> {
@@ -163,18 +186,26 @@ export class PaddleOcrProvider implements OCRProvider {
 
   /** Download all OCR models (ONNX + WASM) from remote sources and cache them permanently.
    *  Reports progress via `onProgress(file, loaded, total)` for each file. */
-  async downloadOfflinePack(onProgress?: (file: string, loaded: number, total: number) => void): Promise<void> {
+  async downloadOfflinePack(
+    onProgress?: (file: string, loaded: number, total: number) => void,
+  ): Promise<void> {
     return this.downloadModels(onProgress);
   }
 
   /** Download all OCR models (ONNX + WASM) from remote sources and cache them permanently.
    *  Reports progress via `onProgress(file, loaded, total)` for each file. */
-  async downloadModels(onProgress?: (file: string, loaded: number, total: number) => void): Promise<void> {
+  async downloadModels(
+    onProgress?: (file: string, loaded: number, total: number) => void,
+  ): Promise<void> {
     const files = [
       { name: 'det.onnx', url: DET_MODEL_REMOTE, key: 'det.onnx' },
       { name: 'rec_ar.onnx', url: REC_AR_MODEL_REMOTE, key: 'rec_ar.onnx' },
       { name: 'rec_en.onnx', url: REC_EN_MODEL_REMOTE, key: 'rec_en.onnx' },
-      { name: 'ort-wasm-simd-threaded.wasm', url: ORT_WASM_REMOTE, key: 'ort-wasm-simd-threaded.wasm' },
+      {
+        name: 'ort-wasm-simd-threaded.wasm',
+        url: ORT_WASM_REMOTE,
+        key: 'ort-wasm-simd-threaded.wasm',
+      },
     ];
 
     for (const file of files) {
@@ -189,9 +220,14 @@ export class PaddleOcrProvider implements OCRProvider {
       }
 
       const response = await fetch(file.url, { cache: 'no-store' });
-      if (!response.ok) throw new Error(`Failed to download ${file.name}: ${response.status} ${response.statusText}`);
+      if (!response.ok)
+        throw new Error(
+          `Failed to download ${file.name}: ${response.status} ${response.statusText}`,
+        );
 
-      const total = response.headers.get('content-length') ? Number(response.headers.get('content-length')) : 0;
+      const total = response.headers.get('content-length')
+        ? Number(response.headers.get('content-length'))
+        : 0;
       const reader = response.body!.getReader();
       const chunks: Uint8Array[] = [];
       let loaded = 0;
@@ -215,9 +251,12 @@ export class PaddleOcrProvider implements OCRProvider {
       if (typeof caches !== 'undefined') {
         try {
           const cache = await caches.open(CACHE_NAME);
-          await cache.put(file.key, new Response(result.buffer as ArrayBuffer, {
-            headers: { 'Content-Type': 'application/octet-stream' },
-          }));
+          await cache.put(
+            file.key,
+            new Response(result.buffer as ArrayBuffer, {
+              headers: { 'Content-Type': 'application/octet-stream' },
+            }),
+          );
         } catch (_) {
           // Best-effort cache
         }
@@ -263,21 +302,6 @@ export class PaddleOcrProvider implements OCRProvider {
     // ---- Step 1: DBNet detection ----
     onProgress?.({ id: 'paddleocr', status: 'detecting lines', progress: 20 });
     let boxes: LineBox[] = await this.runDetectionAsync(pixelData, origWidth, origHeight);
-
-    // Complement DBNet with horizontal strip boxes to catch all text lines
-    const stripH = 28;
-    const stripPitch = 40;
-    let stripY = 0;
-    while (stripY < origHeight) {
-      boxes.push({
-        x0: 0,
-        y0: stripY,
-        x1: origWidth,
-        y1: Math.min(stripY + stripH, origHeight),
-        score: 0.5,
-      });
-      stripY += stripPitch;
-    }
 
     // NMS: deduplicate overlapping boxes (same line recognized twice)
     boxes = this.nmsBoxes(boxes);
@@ -331,9 +355,8 @@ export class PaddleOcrProvider implements OCRProvider {
       if (useArabic && !/[\u0600-\u06FF]/.test(lineText) && !/\d/.test(lineText)) continue;
 
       // PP-OCRv3 Arabic outputs characters in visual RTL order (rightmost char
-      // first) and words in reverse visual order (rightmost word first).
-      // reverseArabicLine fixes BOTH character order within each word AND word
-      // order within the line, producing logical RTL reading order.
+      // first). reverseArabicLine fixes character order within each Arabic word,
+      // producing logical RTL reading order. Word order is preserved as-is.
       if (/[\u0600-\u06FF]/.test(lineText)) {
         lineText = this.reverseArabicLine(lineText);
       }
@@ -341,9 +364,8 @@ export class PaddleOcrProvider implements OCRProvider {
       if (!lineText.trim()) continue;
 
       // Split line into words with proportional bboxes.
-      // Words are already in logical RTL order from reverseArabicLine —
-      // do NOT reverse again (that would double-reverse word order).
-      const wordsInLine = this.splitLineIntoWords(lineText, box, lineIndex);
+      // reverseArabicLine fixed char order; word order is preserved as-is.
+      const wordsInLine = this.splitLineIntoWords(lineText, box, lineIndex, useArabic);
 
       allWords.push(...wordsInLine);
       lineIndex++;
@@ -353,7 +375,7 @@ export class PaddleOcrProvider implements OCRProvider {
 
     const dir: OCRDirection = useArabic ? 'rtl' : 'ltr';
     // ---- Step 3: Sort words top-to-bottom + within line ----
-    // For Arabic, reverseArabicLine already produced logical RTL word order,
+    // For Arabic, reverseArabicLine fixed char order within each word,
     // so same-line words keep insertion order (x0 positions are still visual).
     // For English, sort left-to-right within line.
     allWords.sort((a, b) => {
@@ -382,7 +404,19 @@ export class PaddleOcrProvider implements OCRProvider {
     // Build lines and paragraphs with proper word references
     const toOcrWord = (w: RecWord, idxInParagraph: number): OCRWord => {
       const allIdx = allWords.indexOf(w);
-      const base = allIdx >= 0 ? ocrWords[allIdx] : { text: '', bbox: { x0: 0, y0: 0, x1: 0, y1: 0 }, confidence: 0, paragraphIndex: 0, lineIndex: 0, script, dir, index: 0 };
+      const base =
+        allIdx >= 0
+          ? ocrWords[allIdx]
+          : {
+              text: '',
+              bbox: { x0: 0, y0: 0, x1: 0, y1: 0 },
+              confidence: 0,
+              paragraphIndex: 0,
+              lineIndex: 0,
+              script,
+              dir,
+              index: 0,
+            };
       return { ...base, index: idxInParagraph } as OCRWord;
     };
 
@@ -401,7 +435,16 @@ export class PaddleOcrProvider implements OCRProvider {
       bbox: p.bbox,
       script,
       dir,
-      lines: [{ index: 0, text: p.text, bbox: p.bbox, paragraphIndex: i, dir, words: p.words.map((w, j) => toOcrWord(w, j)) }],
+      lines: [
+        {
+          index: 0,
+          text: p.text,
+          bbox: p.bbox,
+          paragraphIndex: i,
+          dir,
+          words: p.words.map((w, j) => toOcrWord(w, j)),
+        },
+      ],
     }));
 
     const result: OCRPageResult = {
@@ -413,6 +456,7 @@ export class PaddleOcrProvider implements OCRProvider {
       width: input.width,
       height: input.height,
       ocrVersion: 'paddleocr-onnx-v5',
+      logicalOrder: true,
     };
 
     onProgress?.({ id: 'paddleocr', status: 'done', progress: 100 });
@@ -447,13 +491,14 @@ export class PaddleOcrProvider implements OCRProvider {
         const ortModule = (window as any).ort;
         this.ort = ortModule as unknown as OrtSession;
 
-        // Load ort-wasm-simd-threaded.wasm from cache or jsDelivr CDN.
-        // Pre-warm the Cache API for offline detection; onnxruntime loads the
-        // WASM binary from the CDN URL below on first use.
-        await fetchModel(ORT_WASM_REMOTE, 'ort-wasm-simd-threaded.wasm');
-        this.ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
-
+        // Load ort-wasm-simd-threaded.wasm from Cache API bytes via wasmBinary
+        // (ort 1.31.1 supports wasmBinary — zero network fetch for the WASM).
+        const wasmBuf = await fetchModel(ORT_WASM_REMOTE, 'ort-wasm-simd-threaded.wasm');
         this.ort.env.wasm.numThreads = 1;
+        this.ort.env.wasm.wasmBinary = wasmBuf;
+        this.ort.env.wasm.wasmPaths = {
+          mjs: new URL('/ocr/ort/ort-wasm-simd-threaded.mjs', window.location.origin).href,
+        };
 
         // Download detection + recognition models from HuggingFace (cached permanently in Cache API)
         const [detBuf, recArBuf, recEnBuf, arDictText, enDictText] = await Promise.all([
@@ -474,11 +519,14 @@ export class PaddleOcrProvider implements OCRProvider {
         this.arDict = this.loadDict(arDictText);
         this.enDict = this.loadDict(enDictText);
       } catch (error) {
-        console.warn('PaddleOCR: ONNX init failed', error);
+        this.initPromise = null; // allow retry on next page
         this.detSession = null;
         this.recArSession = null;
         this.recEnSession = null;
         this.ort = null;
+        throw new Error(
+          `PaddleOCR init failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
     })();
     return this.initPromise;
@@ -500,7 +548,11 @@ export class PaddleOcrProvider implements OCRProvider {
   // Image utilities
   // ========================================================================
 
-  private getCanvasPixelData(canvas: HTMLCanvasElement): { data: Uint8ClampedArray; width: number; height: number } {
+  private getCanvasPixelData(canvas: HTMLCanvasElement): {
+    data: Uint8ClampedArray;
+    width: number;
+    height: number;
+  } {
     const ctx = canvas.getContext('2d')!;
     const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
     return { data: imgData.data, width: canvas.width, height: canvas.height };
@@ -596,7 +648,8 @@ export class PaddleOcrProvider implements OCRProvider {
   //   - darker ink pixels stretched smoothly toward 0 black
   //   - anti-aliased transitions preserved (NOT jagged 1-bit noise)
   private normalizeContrast(data: Uint8ClampedArray, w: number, h: number): void {
-    let minL = 255, maxL = 0;
+    let minL = 255,
+      maxL = 0;
     const lum: number[] = new Array(w * h);
     for (let i = 0; i < w * h; i++) {
       const l = (data[i * 4]! + data[i * 4 + 1]! + data[i * 4 + 2]!) / 3;
@@ -692,15 +745,19 @@ export class PaddleOcrProvider implements OCRProvider {
       for (let x = 0; x < resizedW; x++) {
         const pos = y * resizedW + x;
         if (binary[pos] === 1 && visited[pos] === 0) {
-          const queue: [number, number][] = [[y, x]];
+          const stack: number[] = [pos];
           visited[pos] = 1;
-          let minY = y, maxY = y, minX = x, maxX = x;
+          let minY = y,
+            maxY = y,
+            minX = x,
+            maxX = x;
           let sumProb = 0;
           let count = 0;
 
-          while (queue.length > 0) {
-            const [cy, cx] = queue.shift()!;
-            const cpos = cy * resizedW + cx;
+          while (stack.length) {
+            const cpos = stack.pop()!;
+            const cy = (cpos / resizedW) | 0;
+            const cx = cpos % resizedW;
             sumProb += probMap[cpos]!;
             count++;
             minY = Math.min(minY, cy);
@@ -712,9 +769,16 @@ export class PaddleOcrProvider implements OCRProvider {
               const ny = cy + dirs[d]!;
               const nx = cx + dirs[d + 1]!;
               const npos = ny * resizedW + nx;
-              if (ny >= 0 && ny < resizedH && nx >= 0 && nx < resizedW && binary[npos] === 1 && visited[npos] === 0) {
+              if (
+                ny >= 0 &&
+                ny < resizedH &&
+                nx >= 0 &&
+                nx < resizedW &&
+                binary[npos] === 1 &&
+                visited[npos] === 0
+              ) {
                 visited[npos] = 1;
-                queue.push([ny, nx]);
+                stack.push(npos);
               }
             }
           }
@@ -724,22 +788,24 @@ export class PaddleOcrProvider implements OCRProvider {
           const boxH = maxY - minY + 1;
           if (boxW * boxH < DET_BOX_MIN_AREA) continue;
 
-          // Expand slightly (+12% height, +4% width) to protect Arabic dots/diacritics
-          const expandY = Math.max(2, Math.round(boxH * 0.12));
-          const expandX = Math.max(1, Math.round(boxW * 0.04));
-          const expMinY = Math.max(0, minY - expandY);
-          const expMaxY = Math.min(resizedH - 1, maxY + expandY);
-          const expMinX = Math.max(0, minX - expandX);
-          const expMaxX = Math.min(resizedW - 1, maxX + expandX);
-
-          // Scale back to original image coordinates
-          const invScale = 1.0 / scale;
+          const score = count > 0 ? sumProb / count : 0;
+          if (score < DET_BOX_SCORE_THRESH) continue;
+          const dist = Math.min(
+            Math.max(2, (boxW * boxH * DET_UNCLIP_RATIO) / (2 * (boxW + boxH))),
+            boxH * 0.6,
+          );
+          const expMinY = Math.max(0, Math.floor(minY - dist));
+          const expMaxY = Math.min(resizedH - 1, Math.ceil(maxY + dist));
+          const expMinX = Math.max(0, Math.floor(minX - dist));
+          const expMaxX = Math.min(resizedW - 1, Math.ceil(maxX + dist));
+          const sx = srcW / resizedW;
+          const sy = srcH / resizedH;
           boxes.push({
-            x0: Math.round(expMinX * invScale),
-            y0: Math.round(expMinY * invScale),
-            x1: Math.min(origWidth, Math.round((expMaxX + 1) * invScale)),
-            y1: Math.min(origHeight, Math.round((expMaxY + 1) * invScale)),
-            score: count > 0 ? sumProb / count : 0,
+            x0: Math.round(expMinX * sx),
+            y0: Math.round(expMinY * sy),
+            x1: Math.min(origWidth, Math.round((expMaxX + 1) * sx)),
+            y1: Math.min(origHeight, Math.round((expMaxY + 1) * sy)),
+            score,
           });
         }
       }
@@ -783,7 +849,7 @@ export class PaddleOcrProvider implements OCRProvider {
       for (const k of kept) {
         const iou = this.computeIoU(box, k);
         const vo = this.computeVerticalOverlap(box, k);
-        if (iou > 0.35 || vo > 0.60) {
+        if (iou > 0.35 || vo > 0.6) {
           dup = true;
           break;
         }
@@ -813,7 +879,8 @@ export class PaddleOcrProvider implements OCRProvider {
         const next = sorted[i]!;
         const cy = current.y0 + (current.y1 - current.y0) / 2;
         const ny = next.y0 + (next.y1 - next.y0) / 2;
-        const sameRow = Math.abs(cy - ny) < Math.min(current.y1 - current.y0, next.y1 - next.y0) * 1.0;
+        const sameRow =
+          Math.abs(cy - ny) < Math.min(current.y1 - current.y0, next.y1 - next.y0) * 1.0;
         if (!sameRow) break;
         const gap = next.x0 - current.x1;
         if (gap >= 0 && gap < Math.max(current.y1 - current.y0, next.y1 - next.y0) * 3.0) {
@@ -843,7 +910,10 @@ export class PaddleOcrProvider implements OCRProvider {
     dict: string[],
     TensorCtor: any,
   ): Promise<{ text: string; confidence: number }> {
-    const recW = Math.max(REC_INPUT_WIDTH, Math.ceil((crop.width / crop.height) * REC_INPUT_HEIGHT));
+    const recW = Math.max(
+      REC_INPUT_WIDTH,
+      Math.ceil((crop.width / crop.height) * REC_INPUT_HEIGHT),
+    );
 
     if (recW <= 1600) {
       return this.runRecInference(crop, recW, recSession, inputName, dict, TensorCtor);
@@ -859,9 +929,27 @@ export class PaddleOcrProvider implements OCRProvider {
 
     while (xOffset < crop.width) {
       const tileWidth = Math.min(tileW, crop.width - xOffset);
-      const tile = this.cropTile(crop.data, crop.width, crop.height, xOffset, 0, tileWidth, crop.height);
-      const tileRecW = Math.max(REC_INPUT_WIDTH, Math.ceil((tileWidth / crop.height) * REC_INPUT_HEIGHT));
-      const decoded = await this.runRecInference(tile, tileRecW, recSession, inputName, dict, TensorCtor);
+      const tile = this.cropTile(
+        crop.data,
+        crop.width,
+        crop.height,
+        xOffset,
+        0,
+        tileWidth,
+        crop.height,
+      );
+      const tileRecW = Math.max(
+        REC_INPUT_WIDTH,
+        Math.ceil((tileWidth / crop.height) * REC_INPUT_HEIGHT),
+      );
+      const decoded = await this.runRecInference(
+        tile,
+        tileRecW,
+        recSession,
+        inputName,
+        dict,
+        TensorCtor,
+      );
 
       if (lineText === '') {
         lineText = decoded.text;
@@ -927,7 +1015,7 @@ export class PaddleOcrProvider implements OCRProvider {
       const srcY = y0 + y;
       if (srcY < 0 || srcY >= srcH) continue;
       const baseSrc = (srcY * srcW + x0) * 4;
-      const baseDst = (y * w) * 4;
+      const baseDst = y * w * 4;
       for (let x = 0; x < w; x++) {
         const srcX = x0 + x;
         if (srcX < 0 || srcX >= srcW) continue;
@@ -1009,7 +1097,9 @@ export class PaddleOcrProvider implements OCRProvider {
     let idx = 0;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
-        let r = 0, g = 0, b = 0;
+        let r = 0,
+          g = 0,
+          b = 0;
         if (x < dstW) {
           const offset = (y * dstW + x) * 4;
           r = resized[offset]! / 255;
@@ -1031,7 +1121,12 @@ export class PaddleOcrProvider implements OCRProvider {
   // CTC greedy decode
   // ========================================================================
 
-  private ctcDecode(output: Float32Array, T: number, C: number, dict: string[]): { text: string; confidence: number } {
+  private ctcDecode(
+    output: Float32Array,
+    T: number,
+    C: number,
+    dict: string[],
+  ): { text: string; confidence: number } {
     const blank = 0;
     let result = '';
     let prevIdx = -1;
@@ -1070,7 +1165,13 @@ export class PaddleOcrProvider implements OCRProvider {
       } else if (maxIdx === dict.length + 1) {
         result += ' ';
       }
-      peakSum += maxVal;
+      let conf = maxVal;
+      if (maxVal > 1 || maxVal < 0) {
+        let sum = 0;
+        for (let c = 0; c < C; c++) sum += Math.exp((output[rowStart + c] ?? 0) - maxVal);
+        conf = 1 / sum;
+      }
+      peakSum += conf;
       peakCount++;
       prevIdx = maxIdx;
     }
@@ -1095,8 +1196,7 @@ export class PaddleOcrProvider implements OCRProvider {
       i = j;
     }
     const out: string[] = [];
-    for (let r = 0; r < runs.length; r++) {
-      const run = runs[r]!;
+    for (const run of runs) {
       out.push(run.arabic ? run.text.split('').reverse().join('') : run.text);
     }
     return out.join('');
@@ -1106,18 +1206,24 @@ export class PaddleOcrProvider implements OCRProvider {
   // Word extraction + paragraph grouping
   // ========================================================================
 
-  private splitLineIntoWords(lineText: string, box: LineBox, lineIndex: number): RecWord[] {
+  private splitLineIntoWords(
+    lineText: string,
+    box: LineBox,
+    lineIndex: number,
+    rtl: boolean = false,
+  ): RecWord[] {
     const words: RecWord[] = [];
     const parts = lineText.split(/\s+/);
     let charOffset = 0;
 
     for (const part of parts) {
       if (part.length === 0) continue;
-      // Proportional bbox within the line box
+      // Proportional bbox within the line box, mirrored for RTL
+      const span = box.x1 - box.x0;
       const fracStart = charOffset / Math.max(lineText.length, 1);
       const fracEnd = (charOffset + part.length) / Math.max(lineText.length, 1);
-      const w0 = box.x0 + Math.round((box.x1 - box.x0) * fracStart);
-      const w1 = box.x0 + Math.round((box.x1 - box.x0) * fracEnd);
+      const w0 = rtl ? box.x1 - Math.round(span * fracEnd) : box.x0 + Math.round(span * fracStart);
+      const w1 = rtl ? box.x1 - Math.round(span * fracStart) : box.x0 + Math.round(span * fracEnd);
       words.push({
         text: part,
         bbox: { x0: w0, y0: box.y0, x1: w1, y1: box.y1 },
@@ -1170,7 +1276,10 @@ export class PaddleOcrProvider implements OCRProvider {
     words: RecWord[];
   } {
     const text = words.map((w) => w.text).join(' ');
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    let x0 = Infinity,
+      y0 = Infinity,
+      x1 = -Infinity,
+      y1 = -Infinity;
     for (const w of words) {
       x0 = Math.min(x0, w.bbox.x0);
       y0 = Math.min(y0, w.bbox.y0);

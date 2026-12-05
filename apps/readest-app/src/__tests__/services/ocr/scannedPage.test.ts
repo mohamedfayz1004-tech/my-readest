@@ -5,6 +5,7 @@ import {
   profileTextLayer,
   unionArea,
 } from '@/services/ocr/scannedPage';
+import { collectTextItemsFromPage } from '@/services/ocr/textLayer';
 import type { TextLayerItem } from '@/services/ocr/types';
 
 const PAGE = { width: 100, height: 100 };
@@ -269,5 +270,44 @@ describe('geometry helpers', () => {
       expectedScripts: ['latin'],
     });
     expect(profile.class).toBe('empty');
+  });
+});
+
+describe('collectTextItemsFromPage + profileTextLayer integration', () => {
+  it('classifies a clean English page as usable via collectTextItemsFromPage', () => {
+    // 12 English lines, pdf.js transform [xScale, 0, 0, yScale, x, y] in PDF user space
+    const items = Array.from({ length: 12 }, (_, i) => ({
+      str: `line${i}`,
+      transform: [10, 0, 0, 10, 50, 700 - i * 20],
+      width: 60,
+      height: 10,
+    }));
+
+    const viewport = {
+      width: 612,
+      height: 792,
+      scale: 1,
+      convertToViewportPoint: (x: number, y: number) => [x, 792 - y],
+    };
+
+    const fakePage = {
+      getTextContent: async () => ({ items }),
+    } as any;
+
+    // We can't await in a non-async test, so use a helper
+    return (async () => {
+      const collected = await collectTextItemsFromPage(fakePage, viewport);
+      expect(collected.length).toBe(12);
+      // Y=0 at top: first line (y=700 PDF) → near top of viewport
+      expect(collected[0]!.y).toBeLessThan(collected[11]!.y);
+
+      const profile = profileTextLayer({
+        items: collected,
+        pageArea: { width: 612, height: 792 },
+        inkRatio: 0.05,
+        expectedScripts: ['latin'],
+      });
+      expect(profile.class).toBe('usable');
+    })();
   });
 });

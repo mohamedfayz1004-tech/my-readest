@@ -54,7 +54,8 @@ const ONLINE_PROVIDER_ORDER: OnlineProviderName[] = ['gemini', 'openrouter', 'gr
 export class HybridOcrService implements OCRProvider {
   private config: HybridOcrConfig;
   private providers: Array<{ name: string; provider: OCRProvider | null; enabled: boolean }> = [];
-  private lastEngine: 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR' | null = null;
+  private lastEngine: 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR' | null =
+    null;
   private lastFallbackReason: string | null = null;
 
   constructor(config: HybridOcrConfig) {
@@ -178,12 +179,25 @@ export class HybridOcrService implements OCRProvider {
       if (!tier.provider) continue;
 
       // Skip online providers when offline
-      if ((tier.name === 'Gemini' || tier.name === 'OpenRouter' || tier.name === 'Groq' || tier.name === 'Mistral') && !isOnline) continue;
+      if (
+        (tier.name === 'Gemini' ||
+          tier.name === 'OpenRouter' ||
+          tier.name === 'Groq' ||
+          tier.name === 'Mistral') &&
+        !isOnline
+      )
+        continue;
 
       try {
         onProgress?.({ id: tier.name, status: 'recognizing text', progress: 0 });
         const result = await tier.provider.recognizePage(input, onProgress);
-        this.lastEngine = tier.name as 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR';
+        this.lastEngine = tier.name as
+          | 'Cached'
+          | 'Gemini'
+          | 'OpenRouter'
+          | 'Groq'
+          | 'Mistral'
+          | 'PaddleOCR';
         this.lastFallbackReason = tried.length ? `${tried.join(' → ')} → ${tier.name}` : null;
         const final = { ...result, ocrVersion: `${tier.name}:${result.ocrVersion}` };
         // Persist to IndexedDB cache for instant future hits
@@ -196,14 +210,16 @@ export class HybridOcrService implements OCRProvider {
         return final;
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
-        tried.push(tier.name);
+        tried.push(`${tier.name} (${msg})`);
         console.warn(`HybridOCR: ${tier.name} failed, falling through: ${msg}`);
         continue;
       }
     }
 
     // All tiers failed — return empty result rather than crashing
-    this.lastFallbackReason = tried.length ? `${tried.join(' → ')} → all tiers failed` : 'no tiers available';
+    this.lastFallbackReason = tried.length
+      ? `${tried.join(' → ')} → all tiers failed`
+      : 'no tiers available';
     this.lastEngine = null;
     return this.emptyResult(languages);
   }
@@ -245,7 +261,9 @@ export class HybridOcrService implements OCRProvider {
 
   getEngineBadge(engine: string): OcrEngineBadge {
     return {
-      engine: (engine as 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR') ?? 'PaddleOCR',
+      engine:
+        (engine as 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR') ??
+        'PaddleOCR',
       label: ENGINE_LABELS[engine] ?? engine,
     };
   }
