@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { OCRCache, type OCRCacheEntry } from '@/services/ocr/indexedDBCache';
+import {
+  OCRCache,
+  OCR_CACHE_SCHEMA_VERSION,
+  type OCRCacheEntry,
+} from '@/services/ocr/indexedDBCache';
 
 const entry = (page: number): OCRCacheEntry => ({
   result: {
@@ -23,7 +27,8 @@ const entry = (page: number): OCRCacheEntry => ({
     width: 0,
     height: 0,
   },
-  pdfBoxes: [],
+  pdfBoxes: [{ x0: 0, y0: 0, x1: 1, y1: 1 }],
+  schemaVersion: OCR_CACHE_SCHEMA_VERSION,
 });
 
 describe('OCRCache book stats and clear', () => {

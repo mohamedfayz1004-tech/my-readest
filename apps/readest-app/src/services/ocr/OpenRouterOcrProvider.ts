@@ -24,6 +24,17 @@ const OPENROUTER_API_BASE = 'https://openrouter.ai/api/v1';
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 const REQUEST_TIMEOUT_MS = 60_000;
 
+/** Resolve a base URL to a /chat/completions endpoint without double-appending.
+ * Trims whitespace and trailing slashes. Returns as-is if already ends with
+ * /chat/completions; appends /chat/completions for /v1, /api/v1, /openai/v1
+ * bases; returns the OpenRouter default for empty input. */
+export const resolveChatCompletionsUrl = (input: string): string => {
+  const trimmed = input.trim().replace(/\/+$/, '');
+  if (!trimmed) return 'https://openrouter.ai/api/v1/chat/completions';
+  if (trimmed.endsWith('/chat/completions')) return trimmed;
+  return `${trimmed}/chat/completions`;
+};
+
 interface CooldownRecord {
   until: number;
 }
@@ -72,7 +83,7 @@ export class OpenRouterOcrProvider implements OCRProvider {
     const apiKey = this.config.apiKey.trim();
     if (!apiKey) throw new Error('OpenRouter API key not configured');
 
-    const url = `${this.config.baseUrl ?? OPENROUTER_API_BASE}/chat/completions`;
+    const url = resolveChatCompletionsUrl(this.config.baseUrl ?? OPENROUTER_API_BASE);
 
     const prompt = buildOnlineOcrPrompt({
       languages: input.languages ?? ['eng'],

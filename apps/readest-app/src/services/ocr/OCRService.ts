@@ -120,7 +120,7 @@ export const recognizePage = async (params: RecognizePageParams): Promise<OCRPag
 
   if (params.cache && params.bookHash) {
     const cached = await params.cache.get<OCRPageResult>(params.bookHash, params.pageNumber);
-    if (cached) return { source: 'ocr', profile, result: cached };
+    if (cached && cached.words.length > 0) return { source: 'ocr', profile, result: cached };
   }
 
   const languages = languagesFor(params.expectedScripts, params.languages);
@@ -137,6 +137,14 @@ export const recognizePage = async (params: RecognizePageParams): Promise<OCRPag
       },
       params.onProgress,
     );
+    // A 0-word result is not cacheable and not usable — keep the text layer.
+    if (!result || result.words.length === 0) {
+      return {
+        source: 'text-layer',
+        profile,
+        error: 'OCR returned no text',
+      };
+    }
     const mapped = mapResult(
       { ...result, ocrVersion: result.ocrVersion || OCR_ASSETS.version },
       viewport,
@@ -238,7 +246,11 @@ export const recognizePDFPage = async (params: RecognizePageParams): Promise<OCR
 
     if (params.cache && params.bookHash) {
       const cached = await params.cache.get<CachedPDFPage>(params.bookHash, params.pageNumber);
-      if (cached) {
+      if (
+        cached &&
+        cached.result.words.length > 0 &&
+        cached.pdfBoxes.length === cached.result.words.length
+      ) {
         return {
           outcome: { source: 'ocr', profile, result: cached.result },
           pdfBoxes: cached.pdfBoxes,
@@ -264,6 +276,18 @@ export const recognizePDFPage = async (params: RecognizePageParams): Promise<OCR
         params.onProgress,
       );
       const pdfBoxes = result.words.map((word) => canvasBoxToPdf(viewport, word.bbox));
+      // A 0-word result is not cacheable and not usable — keep the text layer.
+      if (result.words.length === 0) {
+        return {
+          outcome: {
+            source: 'text-layer',
+            profile,
+            error: 'OCR returned no text',
+          },
+          pdfBoxes: [],
+          scale,
+        };
+      }
       const mapped = mapResult(
         { ...result, ocrVersion: result.ocrVersion || OCR_ASSETS.version },
         viewport,

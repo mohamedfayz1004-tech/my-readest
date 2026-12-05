@@ -40,6 +40,18 @@ interface RenderedPdfPage {
   height: number;
 }
 
+interface NativePdfTextItem {
+  str: string;
+  x: number; // PDF user-space x (bottom-left origin)
+  y: number; // PDF user-space y (bottom-left origin)
+  width: number;
+  height: number;
+  fontSize: number;
+  fontName: string;
+  dir: 'ltr' | 'rtl';
+  hasEOL: boolean;
+}
+
 export interface NativeParsedPdf {
   partialMd5?: string;
   bookDoc: BookDoc;
@@ -87,29 +99,73 @@ class NativePdfPage implements PdfPageLike {
     const { scale } = params;
     this.viewportWidth = this.pageWidth * scale;
     this.viewportHeight = this.pageHeight * scale;
+    const pageHeightAtScale = this.pageHeight * scale;
     return {
       width: this.viewportWidth,
       height: this.viewportHeight,
       convertToPdfPoint: (x: number, y: number): number[] => [
-        x * (this.pageWidth / Math.max(this.viewportWidth, 1)),
-        y * (this.pageHeight / Math.max(this.viewportHeight, 1)),
+        x / scale,
+        this.pageHeight - y / scale,
       ],
       convertToViewportPoint: (x: number, y: number): number[] => [
-        x * (Math.max(this.viewportWidth, 1) / this.pageWidth),
-        y * (Math.max(this.viewportHeight, 1) / this.pageHeight),
+        x * scale,
+        pageHeightAtScale - y * scale,
       ],
     };
   }
 
-  render(params: {
-    canvasContext: CanvasRenderingContext2D;
-    viewport: ViewportLike;
-  }): { promise: Promise<void> } {
+  /** Returns pdf.js-shaped TextContent built from pdfium text items/chars.
+   * Skips empty/whitespace-only strings. Transform maps pdfium bottom-up PDF
+   * user-space into pdf.js transform convention (negative yScale) consistently
+   * with the page viewport; convertToViewportPoint then flips Y to viewport
+   * top-down CSS px. */
+  async getTextContent(): Promise<{
+    items: Array<{
+      str: string;
+      dir: string;
+      width: number;
+      height: number;
+      transform: number[];
+      fontName: string;
+      hasEOL: boolean;
+    }>;
+    styles: {};
+  }> {
+    if (this.viewportWidth === 0 || this.viewportHeight === 0) {
+      return { items: [], styles: {} };
+    }
+    const scale = this.viewportWidth / this.pageWidth;
+    const raw = await invoke<NativePdfTextItem[]>('get_pdf_page_text', {
+      filePath: this.filePath,
+      pageNumber: this.pageNumber,
+      scale,
+    });
+    const items = raw
+      .filter((item) => item.str.trim().length > 0)
+      .map((item) => ({
+        str: item.str,
+        dir: item.dir,
+        width: item.width * scale,
+        height: item.height * scale,
+        transform: [
+          item.fontSize * scale,
+          0,
+          0,
+          -item.fontSize * scale,
+          item.x * scale,
+          item.y * scale,
+        ],
+        fontName: item.fontName,
+        hasEOL: item.hasEOL,
+      }));
+    return { items, styles: {} };
+  }
+
+  render(params: { canvasContext: CanvasRenderingContext2D; viewport: ViewportLike }): {
+    promise: Promise<void>;
+  } {
     const { canvasContext, viewport } = params;
-    const maxLongEdge = Math.min(
-      Math.max(viewport.width, viewport.height),
-      OCR_MAX_EDGE,
-    );
+    const maxLongEdge = Math.min(Math.max(viewport.width, viewport.height), OCR_MAX_EDGE);
 
     const promise = (async () => {
       const rendered = await invoke<RenderedPdfPage>('render_pdf_page', {

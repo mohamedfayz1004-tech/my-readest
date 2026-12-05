@@ -12,9 +12,10 @@
 
 import { OCRCache } from './indexedDBCache';
 import { GeminiOcrProvider } from './GeminiOcrProvider';
-import { OpenRouterOcrProvider } from './OpenRouterOcrProvider';
+import { OpenRouterOcrProvider, resolveChatCompletionsUrl } from './OpenRouterOcrProvider';
 import { PaddleOcrProvider } from './PaddleOcrProvider';
-import type { OCRLanguage, OCRPageInput, OCRPageResult, OCRProgress, OCRProvider } from './types';
+import { OcrEngineName, resolveOcrEngine } from './ocrEngine';
+import type { OCRPageInput, OCRPageResult, OCRProgress, OCRProvider } from './types';
 
 export type OcrMode = 'auto' | 'offline-paddle';
 export type OnlineProviderName = 'gemini' | 'openrouter' | 'groq' | 'mistral';
@@ -36,11 +37,11 @@ export interface HybridOcrConfig {
 }
 
 export interface OcrEngineBadge {
-  engine: 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR';
+  engine: OcrEngineName;
   label: string;
 }
 
-const ENGINE_LABELS: Record<string, string> = {
+const ENGINE_LABELS: Record<OcrEngineName, string> = {
   Cached: 'Cached',
   Gemini: 'Gemini',
   OpenRouter: 'OpenRouter',
@@ -54,8 +55,7 @@ const ONLINE_PROVIDER_ORDER: OnlineProviderName[] = ['gemini', 'openrouter', 'gr
 export class HybridOcrService implements OCRProvider {
   private config: HybridOcrConfig;
   private providers: Array<{ name: string; provider: OCRProvider | null; enabled: boolean }> = [];
-  private lastEngine: 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR' | null =
-    null;
+  private lastEngine: OcrEngineName | null = null;
   private lastFallbackReason: string | null = null;
 
   constructor(config: HybridOcrConfig) {
@@ -100,7 +100,7 @@ export class HybridOcrService implements OCRProvider {
               name: 'OpenRouter',
               provider: new OpenRouterOcrProvider({
                 apiKey: this.config.openRouterApiKey,
-                baseUrl: this.config.openRouterBaseUrl,
+                baseUrl: resolveChatCompletionsUrl(this.config.openRouterBaseUrl ?? ''),
                 model: this.config.openRouterModel,
                 includeTableDiagramNarration: this.config.includeTableDiagramNarration,
               }),
@@ -114,7 +114,9 @@ export class HybridOcrService implements OCRProvider {
               name: 'Groq',
               provider: new OpenRouterOcrProvider({
                 apiKey: this.config.groqApiKey,
-                baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
+                baseUrl: resolveChatCompletionsUrl(
+                  'https://api.groq.com/openai/v1/chat/completions',
+                ),
                 model: this.config.groqModel,
                 includeTableDiagramNarration: this.config.includeTableDiagramNarration,
               }),
@@ -128,7 +130,7 @@ export class HybridOcrService implements OCRProvider {
               name: 'Mistral',
               provider: new OpenRouterOcrProvider({
                 apiKey: this.config.mistralApiKey,
-                baseUrl: 'https://api.mistral.ai/v1/chat/completions',
+                baseUrl: resolveChatCompletionsUrl('https://api.mistral.ai/v1/chat/completions'),
                 model: this.config.mistralModel,
                 includeTableDiagramNarration: this.config.includeTableDiagramNarration,
               }),
@@ -158,15 +160,15 @@ export class HybridOcrService implements OCRProvider {
   ): Promise<OCRPageResult> {
     if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
 
-    const languages = input.languages ?? ['eng'];
-
     // Tier 1: IndexedDB Cache — instant hit if page already cached
     if (this.config.cache && input.bookHash !== undefined && input.pageNumber !== undefined) {
+      if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
       const cached = await this.config.cache.get(input.bookHash, input.pageNumber);
       if (cached) {
-        this.lastEngine = 'Cached';
+        // Preserve original ocrVersion from the cached result; do not tag with 'Cached:'
+        this.lastEngine = resolveOcrEngine(cached.result, null) ?? null;
         this.lastFallbackReason = null;
-        return { ...cached.result, ocrVersion: `Cached:${cached.result.ocrVersion}` };
+        return cached.result;
       }
     }
 
@@ -178,37 +180,37 @@ export class HybridOcrService implements OCRProvider {
     for (const tier of ordered) {
       if (!tier.provider) continue;
 
-      // Skip online providers when offline
+      // Skip online providers when offline — record in tried
       if (
         (tier.name === 'Gemini' ||
           tier.name === 'OpenRouter' ||
           tier.name === 'Groq' ||
           tier.name === 'Mistral') &&
         !isOnline
-      )
+      ) {
+        tried.push(`${tier.name} (offline)`);
         continue;
+      }
+
+      if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
 
       try {
         onProgress?.({ id: tier.name, status: 'recognizing text', progress: 0 });
         const result = await tier.provider.recognizePage(input, onProgress);
-        this.lastEngine = tier.name as
-          | 'Cached'
-          | 'Gemini'
-          | 'OpenRouter'
-          | 'Groq'
-          | 'Mistral'
-          | 'PaddleOCR';
+
+        if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
+
+        // A 0-word result is a tier failure — let the next tier run.
+        if (!result || result.words.length === 0) {
+          throw new Error('no text recognized');
+        }
+
+        this.lastEngine = tier.name as OcrEngineName;
         this.lastFallbackReason = tried.length ? `${tried.join(' → ')} → ${tier.name}` : null;
         const final = { ...result, ocrVersion: `${tier.name}:${result.ocrVersion}` };
-        // Persist to IndexedDB cache for instant future hits
-        if (this.config.cache && input.bookHash !== undefined && input.pageNumber !== undefined) {
-          void this.config.cache.set(input.bookHash, input.pageNumber, {
-            result: final,
-            pdfBoxes: [],
-          });
-        }
         return final;
       } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') throw error;
         const msg = error instanceof Error ? error.message : String(error);
         tried.push(`${tier.name} (${msg})`);
         console.warn(`HybridOCR: ${tier.name} failed, falling through: ${msg}`);
@@ -216,16 +218,16 @@ export class HybridOcrService implements OCRProvider {
       }
     }
 
-    // All tiers failed — return empty result rather than crashing
+    // All tiers failed — throw rather than returning a cacheable empty result.
     this.lastFallbackReason = tried.length
       ? `${tried.join(' → ')} → all tiers failed`
       : 'no tiers available';
     this.lastEngine = null;
-    return this.emptyResult(languages);
+    throw new Error(`OCR failed: ${tried.length ? tried.join(' → ') : 'no tiers available'}`);
   }
 
   /** Engine that produced the last successful result (null if none yet). */
-  getLastEngine(): 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR' | null {
+  getLastEngine(): OcrEngineName | null {
     return this.lastEngine;
   }
 
@@ -246,25 +248,10 @@ export class HybridOcrService implements OCRProvider {
     }
   }
 
-  private emptyResult(languages: OCRLanguage[]): OCRPageResult {
+  getEngineBadge(engine: OcrEngineName): OcrEngineBadge {
     return {
-      text: '',
-      words: [],
-      lines: [],
-      paragraphs: [],
-      languages,
-      width: 0,
-      height: 0,
-      ocrVersion: 'hybrid-failed',
-    };
-  }
-
-  getEngineBadge(engine: string): OcrEngineBadge {
-    return {
-      engine:
-        (engine as 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR') ??
-        'PaddleOCR',
-      label: ENGINE_LABELS[engine] ?? engine,
+      engine,
+      label: ENGINE_LABELS[engine],
     };
   }
 

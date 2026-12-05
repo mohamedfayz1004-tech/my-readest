@@ -65,7 +65,7 @@ describe('textLayer', () => {
     const paras = fragment.querySelectorAll('p.ocr-paragraph');
     expect(paras).toHaveLength(1);
     expect(paras[0]!.textContent).toBe('Hello world');
-    expect(fragment.querySelector('span')).toBeNull();
+    expect(fragment.querySelectorAll('span')).toHaveLength(2);
   });
 
   it('sets rtl and lang for Arabic paragraphs', () => {
@@ -91,7 +91,7 @@ describe('textLayer', () => {
     const layer = doc.querySelector('.textLayer')!;
     expect(layer.querySelectorAll('p.ocr-paragraph')).toHaveLength(1);
     expect((layer as HTMLElement).lang).toBe('en');
-    expect(collectTextItems(doc)).toHaveLength(1);
+    expect(collectTextItems(doc)).toHaveLength(3);
   });
 
   it('does not inject when the source is the usable text layer', () => {
@@ -111,7 +111,7 @@ describe('textLayer', () => {
     const paras = fragment.querySelectorAll('[data-ocr-para]');
     expect(paras).toHaveLength(1);
     expect(paras[0]!.getAttribute('data-ocr-para')).toBe('0');
-    expect(fragment.querySelectorAll('span')).toHaveLength(0);
+    expect(fragment.querySelectorAll('span')).toHaveLength(10);
     expect(paras[0]!.textContent).toContain(
       'word0 word1 word2 word3 word4 word5 word6 word7 word8 word9',
     );
@@ -127,7 +127,7 @@ describe('textLayer', () => {
     const paras = fragment.querySelectorAll('[data-ocr-para]');
     expect(paras).toHaveLength(1);
     expect(paras[0]!.getAttribute('data-ocr-para')).toBe('0');
-    expect(fragment.querySelectorAll('span')).toHaveLength(0);
+    expect(fragment.querySelectorAll('span')).toHaveLength(10);
     // Every Arabic paragraph should be RTL
     const paraEl = paras[0]! as HTMLElement;
     expect(paraEl.dir).toBe('rtl');
@@ -196,10 +196,11 @@ describe('textLayer', () => {
       skipMarginalia: false,
     });
     const para = fragment.querySelector<HTMLElement>('p.ocr-paragraph')!;
-    expect(para.style.top).toBe('10%');
-    expect(para.style.height).toBe('10%');
-    expect(para.style.left).toBe('10%');
-    expect(para.style.width).toBe('30%');
+    const span = para.querySelector<HTMLElement>('span')!;
+    expect(span.style.top).toBe('10%');
+    expect(span.style.height).toBe('10%');
+    expect(span.style.left).toBe('10%');
+    expect(span.style.width).toBe('30%');
   });
 
   it('preserves provider logical order when logicalOrder is set', () => {
@@ -235,9 +236,10 @@ describe('textLayer', () => {
       { skipMarginalia: false },
     );
     const p = fragment.querySelector<HTMLElement>('[data-ocr-para]')!;
-    expect(p.style.left).toBe('0%');
-    expect(p.style.top).toBe('0%');
-    expect(p.style.width).toBe('50%');
-    expect(p.style.height).toBe('25%');
+    const span = p.querySelector<HTMLElement>('span')!;
+    expect(span.style.left).toBe('0%');
+    expect(span.style.top).toBe('0%');
+    expect(span.style.width).toBe('50%');
+    expect(span.style.height).toBe('25%');
   });
 });

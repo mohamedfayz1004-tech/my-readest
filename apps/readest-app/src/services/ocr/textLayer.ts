@@ -1,11 +1,12 @@
-// Injects OCR paragraph nodes into the existing pdf.js `.textLayer` (integration
-// plan §4, Approach A). Each paragraph is a single contiguous `<p class="ocr-paragraph">`
-// element with normal spaces — just like a native EPUB paragraph — so TTS reads
-// whole sentences/paragraphs instead of one word per utterance. Per-word bounding
-// boxes are retained as JSON data attributes for selection/highlight support.
+// Injects OCR word spans into the existing pdf.js `.textLayer` (integration
+// plan §4, Approach A). Each paragraph is a single full-page `<p data-ocr-para>`
+// element (`inset: 0`) containing one `<span class="ocr-word">` per OCR word,
+// absolutely positioned in exact percentages of `displayViewport`. TTS reads
+// each paragraph's contiguous text stream; Range.getClientRects() on word spans
+// gives precise per-word highlight rects.
 //
-// Geometry mirrors pdfjsLib.TextLayer: `dir`/`lang` on the paragraph, and all
-// per-word boxes stored as `data-ocr-boxes` JSON. No `position: absolute` spans.
+// `data-ocr-boxes` JSON is NOT read by the highlighter — the highlighter uses
+// DOM Range on text nodes inside `<span class="ocr-word">`.
 
 import type { OCRBBox, OCRPageOutcome, OCRWord, TextLayerItem } from './types';
 import { pdfBoxToDisplay, type ViewportLike } from './ocrGeometry';
@@ -61,7 +62,8 @@ export const collectTextItemsFromPage = async (
   const out: TextLayerItem[] = [];
   for (const item of items) {
     const str = item.str ?? '';
-    if (!str) continue;
+    // Skip non-string or whitespace-only items safely.
+    if (typeof str !== 'string' || !str.trim()) continue;
     const t = item.transform ?? [1, 0, 0, 1, 0, 0];
     const fontH = Math.hypot(t[2] ?? 0, t[3] ?? 0) || Math.abs(t[3] ?? 1) || 1;
     const w = Math.max((item.width ?? 0) * scale, 1);
@@ -125,9 +127,19 @@ export const isMarginaliaLine = (
   return words.length <= maxShortLineWords && text.length <= 80;
 };
 
+/**
+ * Build one full-page paragraph `<p data-ocr-para>` containing one
+ * `<span class="ocr-word">` per OCR word, absolutely positioned at exact
+ * percentages of `displayViewport`. Y=0 is at the TOP of the page.
+ *
+ * The paragraph covers the whole page (`inset: 0`) so word span percentages
+ * are relative to the full page. Each non-final word span carries its
+ * trailing space inside so TTS reads a contiguous stream while Range
+ * rects still land on individual word spans.
+ */
 const makePara = (
   doc: Document,
-  entries: Entries,
+  entries: Array<{ word: OCRWord; box: OCRBBox }>,
   lang: 'ar' | 'en',
   paraIdx: number,
   displayViewport: ViewportLike,
@@ -138,65 +150,35 @@ const makePara = (
   para.dir = lang === 'ar' ? 'rtl' : 'ltr';
   para.lang = lang;
 
-  // Always invisible over the scanned page image — text is for TTS/highlight only.
+  // Full-page containing block: word spans inside use percentages relative
+  // to the page. Paragraph itself is invisible — text is for TTS/highlight only.
   para.style.position = 'absolute';
-  para.style.color = 'transparent';
-  para.style.webkitTextFillColor = 'transparent';
+  para.style.inset = '0';
   para.style.margin = '0';
   para.style.padding = '0';
   para.style.userSelect = 'text';
   para.style.pointerEvents = 'auto';
   para.style.overflow = 'hidden';
-  para.style.lineHeight = '1.2';
+  para.style.color = 'transparent';
+  para.style.webkitTextFillColor = 'transparent';
 
-  const textParts: string[] = [];
-  const allBoxes: OCRBBox[] = [];
-  for (const entry of entries) {
-    textParts.push(entry.word.text);
-    allBoxes.push(entry.box);
-    textParts.push(' ');
-  }
-  if (textParts.length) textParts.pop(); // drop trailing space
-
-  para.textContent = textParts.join('');
-
-  if (allBoxes.length) {
-    const minX0 = Math.min(...allBoxes.map((b) => b.x0));
-    const minY0 = Math.min(...allBoxes.map((b) => b.y0));
-    const maxX1 = Math.max(...allBoxes.map((b) => b.x1));
-    const maxY1 = Math.max(...allBoxes.map((b) => b.y1));
-
-    // Percentage coordinates relative to the display viewport so the
-    // paragraph scales 1:1 with the rendered PDF page at any screen width
-    // or zoom level. Y=0 is at the TOP of the page (no double Y-flip).
-    const pct = (v: number, total: number) => `${(v / Math.max(total, 1)) * 100}%`;
-    para.style.left = pct(minX0, displayViewport.width);
-    para.style.top = pct(minY0, displayViewport.height);
-    para.style.width = pct(maxX1 - minX0, displayViewport.width);
-    para.style.height = pct(maxY1 - minY0, displayViewport.height);
-    const nLines = new Set(entries.map((e) => e.word.lineIndex)).size || 1;
-    para.style.fontSize = `${Math.max(6, (maxY1 - minY0) / nLines / 1.25)}px`;
-
-    para.dataset['ocrBoxes'] = JSON.stringify(
-      allBoxes.map((b) => ({
-        x0: Math.round(b.x0),
-        y0: Math.round(b.y0),
-        x1: Math.round(b.x1),
-        y1: Math.round(b.y1),
-      })),
-    );
-  } else {
-    // Online provider returned paragraphs without real word boxes:
-    // distribute cleanly across the page body area (8%–92% height) so no
-    // floating text is ever visible on screen.
-    const bodyTopPct = 8;
-    const bodyHeightPct = 84;
-    const bandHeightPct = bodyHeightPct / Math.max(entries.length, 1);
-    const bandIndex = paraIdx % Math.max(entries.length, 1);
-    para.style.left = '8%';
-    para.style.top = `${Math.round(bodyTopPct + bandIndex * bandHeightPct)}%`;
-    para.style.width = '84%';
-    para.style.height = `${Math.round(bandHeightPct)}%`;
+  const lastIndex = entries.length - 1;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    const box = entry.box;
+    const span = doc.createElement('span');
+    span.className = 'ocr-word';
+    span.textContent = entry.word.text + (i < lastIndex ? ' ' : '');
+    span.style.position = 'absolute';
+    span.style.whiteSpace = 'pre';
+    span.style.left = `${(box.x0 / Math.max(displayViewport.width, 1)) * 100}%`;
+    span.style.top = `${(box.y0 / Math.max(displayViewport.height, 1)) * 100}%`;
+    span.style.width = `${((box.x1 - box.x0) / Math.max(displayViewport.width, 1)) * 100}%`;
+    span.style.height = `${((box.y1 - box.y0) / Math.max(displayViewport.height, 1)) * 100}%`;
+    const spanHeight = Math.max(6, ((box.y1 - box.y0) / Math.max(displayViewport.height, 1)) * 100);
+    span.style.fontSize = `${Math.max(6, spanHeight * 0.9)}px`;
+    span.style.lineHeight = '1';
+    para.appendChild(span);
   }
 
   return para;
@@ -258,7 +240,12 @@ export const isLogicalOrderResult = (ocrVersion?: string): boolean => {
   return /gemini|openrouter|groq|mistral|paddle/i.test(ocrVersion);
 };
 
-/** Build a detached fragment; pure with respect to the live document. */
+/** Build a detached fragment; pure with respect to the live document.
+ *
+ * Marginalia lines (running headers/footers/page numbers) are pre-filtered
+ * BEFORE grouping into paragraphs, so dropped words never shift the paragraph
+ * text stream.
+ */
 export const buildOCRFragment = (
   doc: Document,
   outcome: OCRPageOutcome,
@@ -276,13 +263,17 @@ export const buildOCRFragment = (
     outcome.result?.logicalOrder || isLogicalOrderResult(outcome.result?.ocrVersion)
       ? entries0
       : orderLineWords(entries0);
+  // Map boxes to display viewport coordinates (top-down, Y=0 at top).
   const entries = ordered.map((entry) => ({
     word: entry.word,
     box: pdfBoxToDisplay(displayViewport, entry.box),
   }));
+
+  // Pre-filter marginalia lines BEFORE grouping into paragraphs so dropped
+  // words never shift the paragraph text stream.
   const skipMarginalia = options.skipMarginalia ?? true;
-  const marginalLines = new Set<number>();
-  if (skipMarginalia) {
+  const marginalLineIndices = new Set<number>();
+  if (skipMarginalia && entries.length) {
     const lines = new Map<number, number[]>();
     entries.forEach((entry, i) => {
       const indices = lines.get(entry.word.lineIndex);
@@ -293,15 +284,15 @@ export const buildOCRFragment = (
       const lineWords = indices.map((i) => entries[i]!.word);
       const lineBoxes = indices.map((i) => entries[i]!.box);
       if (isMarginaliaLine(lineWords, lineBoxes, displayViewport.height, options)) {
-        for (const i of indices) marginalLines.add(entries[i]!.word.lineIndex);
+        for (const i of indices) marginalLineIndices.add(entries[i]!.word.lineIndex);
       }
     }
   }
 
-  // Group ordered words into contiguous paragraph <p> elements so TTS reads
-  // whole sentences/paragraphs instead of one word per utterance.
+  // Group remaining ordered words into contiguous paragraph <p> elements.
   const paragraphs = new Map<number, Entries>();
   entries.forEach((entry) => {
+    if (marginalLineIndices.has(entry.word.lineIndex)) return;
     const paraIdx = entry.word.paragraphIndex;
     const group = paragraphs.get(paraIdx);
     if (group) group.push(entry);
@@ -310,30 +301,8 @@ export const buildOCRFragment = (
 
   let paraCounter = 0;
   for (const [, paraEntries] of paragraphs) {
-    // Filter out marginalia lines, keep contiguous text with normal spaces
-    const textParts: string[] = [];
-    const allBoxes: OCRBBox[] = [];
-    for (const entry of paraEntries) {
-      if (marginalLines.has(entry.word.lineIndex)) continue;
-      textParts.push(entry.word.text);
-      allBoxes.push(entry.box);
-      textParts.push(' ');
-    }
-    if (!textParts.length) continue; // skip entirely marginalia paragraphs
-    textParts.pop(); // drop trailing space
-
-    const para = makePara(doc, paraEntries as Entries, lang, paraCounter, displayViewport);
-    para.textContent = textParts.join('');
-    if (allBoxes.length) {
-      para.dataset['ocrBoxes'] = JSON.stringify(
-        allBoxes.map((b) => ({
-          x0: Math.round(b.x0),
-          y0: Math.round(b.y0),
-          x1: Math.round(b.x1),
-          y1: Math.round(b.y1),
-        })),
-      );
-    }
+    if (!paraEntries.length) continue;
+    const para = makePara(doc, paraEntries, lang, paraCounter, displayViewport);
     fragment.appendChild(para);
     paraCounter++;
   }
@@ -350,9 +319,16 @@ export const injectOCRSpans = (
 ): boolean => {
   const layer = doc.querySelector('.textLayer');
   if (!layer || outcome.source !== 'ocr' || !outcome.result?.words.length) return false;
+  if (pdfBoxes.length !== outcome.result.words.length) return false;
   const fragment = buildOCRFragment(doc, outcome, pdfBoxes, displayViewport, options);
   if (!fragment.childNodes.length) return false;
   const lang = dominantLang(outcome.result.words);
+  // Pin .textLayer inline (globals.css does not load inside foliate-js PDF
+  // blob iframes — only text_layer_builder.css loads there).
+  (layer as HTMLElement).style.position = 'absolute';
+  (layer as HTMLElement).style.inset = '0';
+  (layer as HTMLElement).style.width = '100%';
+  (layer as HTMLElement).style.height = '100%';
   (layer as HTMLElement).dataset['ocrLayer'] = 'true';
   (layer as HTMLElement).lang = lang;
   (layer as HTMLElement).dir = lang === 'ar' ? 'rtl' : 'ltr';
@@ -362,5 +338,8 @@ export const injectOCRSpans = (
 
 export const clearOCRSpans = (doc: Document): void => {
   const layer = doc.querySelector('.textLayer');
-  if (layer) layer.replaceChildren();
+  if (layer) {
+    layer.replaceChildren();
+    (layer as HTMLElement).removeAttribute('data-ocr-layer');
+  }
 };

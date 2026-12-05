@@ -43,6 +43,11 @@ const ARABIC_TOKEN = /\p{Script=Arabic}/gu;
 // Non-global variant for .test() — avoids lastIndex state leaking between calls
 // (the /g flag on ARABIC_TOKEN causes skip-matching on repeated invocations).
 const HAS_ARABIC = /\p{Script=Arabic}/u;
+// Bidi/invisible format chars stripped before counting (ZWJ/ZWNJ kept).
+const BIDI_FORMAT_CHARS =
+  /[\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069\u061C]/gu;
+
+const stripBidiFormat = (text: string): string => text.replace(BIDI_FORMAT_CHARS, '');
 
 const SCRIPT_PATTERNS = {
   arabic: /\p{Script=Arabic}/gu,
@@ -92,23 +97,60 @@ export const unionArea = (boxes: { x0: number; y0: number; x1: number; y1: numbe
   return area;
 };
 
-/** Kendall τ between the given item order and the geometric top→bottom order. */
+/** Order score: cluster items into horizontal line bands first. Within a band,
+ * both LTR and RTL horizontal orders are valid — never penalize X inversions.
+ * Count only cross-line Y inversions (line bands jumping up/down vs document
+ * order). Returns 1 for perfectly ordered (top-to-bottom bands), lower when
+ * bands are out of sequence. */
 export const orderScore = (items: TextLayerItem[]): number => {
   const n = items.length;
   if (n < 2) return 1;
-  const geometric = items
-    .map((item, index) => ({ index, y: item.y, x: item.x }))
-    .sort((a, b) => (a.y === b.y ? a.x - b.x : a.y - b.y));
-  const rank = new Array<number>(n);
-  geometric.forEach((entry, position) => {
-    rank[entry.index] = position;
-  });
-  let inversions = 0;
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 1; j < n; j++) {
-      if (rank[i]! > rank[j]!) inversions++;
+  const heights = items.map((it) => it.height).sort((a, b) => a - b);
+  const medianHeight = heights[Math.floor(heights.length / 2)]!;
+  const bandThreshold = 0.6 * medianHeight;
+
+  // Sort indices by center Y
+  const sortedIndices = items
+    .map((item, index) => ({ index, centerY: item.y + item.height / 2 }))
+    .sort((a, b) => a.centerY - b.centerY);
+
+  // Cluster into bands by center-Y proximity
+  const bands: number[][] = [];
+  for (const { index } of sortedIndices) {
+    const centerY = items[index]!.y + items[index]!.height / 2;
+    let placed = false;
+    for (const band of bands) {
+      const firstIdx = band[0]!;
+      const bandCenterY = items[firstIdx]!.y + items[firstIdx]!.height / 2;
+      if (Math.abs(centerY - bandCenterY) <= bandThreshold) {
+        band.push(index);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      bands.push([index]);
     }
   }
+
+  // Map each item index to its band index
+  const itemToBand = new Map<number, number>();
+  bands.forEach((band, bandIdx) => {
+    for (const itemIdx of band) {
+      itemToBand.set(itemIdx, bandIdx);
+    }
+  });
+
+  // Count cross-line Y inversions: item i before item j in document order
+  // but band[i] > band[j] (a lower band appears before an upper band).
+  let inversions = 0;
+  for (let i = 0; i < n; i++) {
+    const bandI = itemToBand.get(i)!;
+    for (let j = i + 1; j < n; j++) {
+      if (bandI > itemToBand.get(j)!) inversions++;
+    }
+  }
+
   const pairs = (n * (n - 1)) / 2;
   return 1 - (2 * inversions) / pairs;
 };
@@ -141,10 +183,13 @@ export const classifyTextLayer = (profile: Omit<TextLayerProfile, 'class'>): Tex
     profile.charCount > 0 && profile.charCount < t.strayCharMax && profile.letters === 0;
   if (profile.charCount === 0 || strayPunctOnly) return 'empty';
   // Broken Arabic layer: strong evidence of concatenated / missing-space
-  // Arabic text. Clean Arabic PDFs never reach here.
+  // Arabic text. Clean Arabic PDFs never reach here. Requires Arabic to be
+  // at least half of all letters (English titles/headers don't dilute the
+  // Arabic body ratio via scriptFrac) AND both disconnected-token and
+  // visual-LTR signals to be present.
   if (
+    profile.arabicFrac >= 0.5 &&
     profile.charCount >= 40 &&
-    profile.scriptFrac >= 0.8 &&
     profile.arabicAvgTokenLength > t.arabicAvgTokenLength &&
     profile.arabicLtrRunRatio > t.arabicLtrRunRatio
   ) {
@@ -190,7 +235,13 @@ export interface ProfileInput {
 
 export const profileTextLayer = (input: ProfileInput): TextLayerProfile => {
   const { items, pageArea, inkRatio, expectedScripts } = input;
-  const text = items.map((item) => item.str).join(' ');
+  // Strip bidi/invisible format chars before all counting so they don't
+  // inflate garbage/control metrics or dilute script fractions.
+  const strippedItems = items.map((item) => ({
+    ...item,
+    str: stripBidiFormat(item.str),
+  }));
+  const text = strippedItems.map((item) => item.str).join(' ');
   const charCount = text.replace(WHITESPACE, '').length;
   const wordCount = text.split(WHITESPACE).filter((word) => word.length > 0).length;
   const letters = countChars(text, LETTER);
@@ -213,6 +264,7 @@ export const profileTextLayer = (input: ProfileInput): TextLayerProfile => {
     arabicTokens.length === 0
       ? 0
       : arabicTokens.reduce((sum, word) => sum + word.length, 0) / arabicTokens.length;
+  const arabicFrac = letters === 0 ? 0 : arabicLetters / letters;
   const base = {
     itemCount: items.length,
     charCount,
@@ -224,11 +276,12 @@ export const profileTextLayer = (input: ProfileInput): TextLayerProfile => {
     controlRatio: charCount === 0 ? 0 : countChars(text, CONTROL) / charCount,
     scriptFrac: letters === 0 ? 0 : expected / letters,
     bboxCoverage: unionArea(boxes) / area,
-    orderScore: orderScore(items),
+    orderScore: orderScore(strippedItems),
     inkRatio,
     presentationFormsRatio: charCount === 0 ? 0 : countChars(text, PRESENTATION_FORMS) / charCount,
     arabicAvgTokenLength,
-    arabicLtrRunRatio: arabicLtrRunRatio(items),
+    arabicLtrRunRatio: arabicLtrRunRatio(strippedItems),
+    arabicFrac,
   };
   return { ...base, class: classifyTextLayer(base) };
 };

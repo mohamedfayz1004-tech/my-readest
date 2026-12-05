@@ -137,6 +137,9 @@ export interface TextLayerProfile {
   arabicAvgTokenLength: number;
   /** Fraction of Arabic item pairs laid out left-to-right (visual order). */
   arabicLtrRunRatio: number;
+  /** Arabic letters / total letters (excludes digits/punctuation; English titles
+   *  do not prevent Arabic body from dominating). */
+  arabicFrac: number;
   class: TextLayerClass;
 }
 

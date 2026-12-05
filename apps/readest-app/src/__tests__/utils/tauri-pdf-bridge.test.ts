@@ -236,3 +236,130 @@ describe('native PDF OCR adapter', () => {
     expect(parsed).toBeNull();
   });
 });
+
+describe('native PDF viewport + text layer', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: () => {},
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        data: new Uint8ClampedArray(w * h * 4).fill(255),
+      }),
+    } as unknown as CanvasRenderingContext2D);
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'parse_pdf_metadata') {
+        return { partialMd5: 'native-hash', info: {}, pageCount: 3 };
+      }
+      if (command === 'render_pdf_cover') {
+        return { coverBase64: btoa('jpeg-cover'), coverMime: 'image/jpeg' };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('convertToViewportPoint / convertToPdfPoint are exact inverses with Y-flip', async () => {
+    const parsed = await tryNativeParsePdf('/sdcard/Books/example.pdf', undefined, 'android');
+    const doc = parsed!.bookDoc as unknown as { getPDFPage: (index: number) => Promise<any> };
+    const page = await doc.getPDFPage(0);
+    const viewport = page.getViewport({ scale: 1.5, rotation: 0 });
+    expect(viewport.width).toBe(612 * 1.5);
+    expect(viewport.height).toBe(792 * 1.5);
+
+    // PDF bottom-up Y → viewport top-down Y, then back again
+    const pdfPoint = [100, 700];
+    const vp = viewport.convertToViewportPoint(pdfPoint[0], pdfPoint[1]);
+    expect(vp[0]).toBe(100 * 1.5);
+    expect(vp[1]).toBe(792 * 1.5 - 700 * 1.5);
+    const back = viewport.convertToPdfPoint(vp[0], vp[1]);
+    expect(back[0]).toBeCloseTo(pdfPoint[0], 6);
+    expect(back[1]).toBeCloseTo(pdfPoint[1], 6);
+  });
+
+  it('getTextContent returns pdf.js TextContent shape from pdfium items', async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'parse_pdf_metadata') {
+        return { partialMd5: 'native-hash', info: {}, pageCount: 3 };
+      }
+      if (command === 'get_pdf_page_text') {
+        return [
+          {
+            str: 'Hello',
+            x: 50,
+            y: 700,
+            width: 30,
+            height: 10,
+            fontSize: 10,
+            fontName: 'Helvetica',
+            dir: 'ltr',
+            hasEOL: false,
+          },
+          {
+            str: 'مرحبا',
+            x: 100,
+            y: 650,
+            width: 40,
+            height: 10,
+            fontSize: 10,
+            fontName: 'Arial',
+            dir: 'rtl',
+            hasEOL: false,
+          },
+          {
+            str: '   ',
+            x: 200,
+            y: 600,
+            width: 10,
+            height: 10,
+            fontSize: 10,
+            fontName: 'Helvetica',
+            dir: 'ltr',
+            hasEOL: false,
+          },
+          {
+            str: '',
+            x: 300,
+            y: 550,
+            width: 10,
+            height: 10,
+            fontSize: 10,
+            fontName: 'Helvetica',
+            dir: 'ltr',
+            hasEOL: false,
+          },
+        ];
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const parsed = await tryNativeParsePdf('/sdcard/Books/example.pdf', undefined, 'android');
+    const doc = parsed!.bookDoc as unknown as { getPDFPage: (index: number) => Promise<any> };
+    const page = await doc.getPDFPage(0);
+    const viewport = page.getViewport({ scale: 1, rotation: 0 });
+    const content = await page.getTextContent();
+
+    // Empty/whitespace items skipped
+    expect(content.items.length).toBe(2);
+    expect(content.items[0].str).toBe('Hello');
+    expect(content.items[0].dir).toBe('ltr');
+    // pdf.js transform: [xScale, 0, 0, yScale, x, y] with negative yScale
+    expect(content.items[0].transform).toEqual([10, 0, 0, -10, 50, 700]);
+    expect(content.items[1].str).toBe('مرحبا');
+    expect(content.items[1].dir).toBe('rtl');
+    expect(content.items[1].transform).toEqual([10, 0, 0, -10, 100, 650]);
+    expect(content.styles).toEqual({});
+  });
+
+  it('getTextContent returns empty when viewport not yet set', async () => {
+    const parsed = await tryNativeParsePdf('/sdcard/Books/example.pdf', undefined, 'android');
+    const doc = parsed!.bookDoc as unknown as { getPDFPage: (index: number) => Promise<any> };
+    const page = await doc.getPDFPage(0);
+    // Don't call getViewport first — viewportWidth/Height are 0
+    const content = await page.getTextContent();
+    expect(content.items).toEqual([]);
+    expect(content.styles).toEqual({});
+  });
+});

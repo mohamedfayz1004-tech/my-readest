@@ -126,6 +126,7 @@ describe('geometry helpers', () => {
         presentationFormsRatio: 0,
         arabicAvgTokenLength: 0,
         arabicLtrRunRatio: 0,
+        arabicFrac: 0,
         letters: 0,
         arabicLetters: 0,
       }),
@@ -146,6 +147,7 @@ describe('geometry helpers', () => {
       inkRatio: 0.1,
       arabicAvgTokenLength: 5,
       arabicLtrRunRatio: 0,
+      arabicFrac: 0,
       letters: 100,
       arabicLetters: 100,
     };
@@ -166,6 +168,7 @@ describe('geometry helpers', () => {
       inkRatio: 0.1,
       arabicAvgTokenLength: 5,
       arabicLtrRunRatio: 0,
+      arabicFrac: 1,
       letters: 100,
       arabicLetters: 100,
       presentationFormsRatio: 0,
@@ -270,6 +273,124 @@ describe('geometry helpers', () => {
       expectedScripts: ['latin'],
     });
     expect(profile.class).toBe('empty');
+  });
+});
+
+describe('bidi format char stripping', () => {
+  it('strips LRM/RLM before counting letters (does not inflate garbage metrics)', () => {
+    const profile = profileTextLayer({
+      items: [{ str: 'Hello\u200EWorld\u200F', x: 10, y: 10, width: 50, height: 12 }],
+      pageArea: PAGE,
+      inkRatio: 0.05,
+      expectedScripts: ['latin'],
+    });
+    expect(profile.letters).toBe(10);
+    expect(profile.controlRatio).toBe(0);
+    expect(profile.class).toBe('usable');
+  });
+
+  it('strips bidi embeddings/isolates/ALM from text layer metrics', () => {
+    const profile = profileTextLayer({
+      items: [
+        {
+          str: '\u202AArabic\u202B text\u202C here\u2066\u061C\u2069',
+          x: 10,
+          y: 10,
+          width: 80,
+          height: 12,
+        },
+      ],
+      pageArea: PAGE,
+      inkRatio: 0.05,
+      expectedScripts: ['latin'],
+    });
+    expect(profile.letters).toBeGreaterThan(0);
+    expect(profile.class).toBe('usable');
+  });
+});
+
+describe('orderScore with line bands', () => {
+  it('gives score 1 for clean RTL Arabic items in one band (no X inversion penalty)', () => {
+    // Arabic items laid out right-to-left (decreasing x) as pdf.js produces.
+    const items = [
+      { str: 'بالعربية', x: 70, y: 10, width: 50, height: 12 },
+      { str: 'مرحبا', x: 10, y: 10, width: 40, height: 12 },
+    ];
+    expect(orderScore(items)).toBe(1);
+  });
+
+  it('penalizes cross-line Y inversions but not within-band X order', () => {
+    // Two lines: line 1 at top, line 2 below. Items shuffled across lines.
+    const items = [
+      { str: 'line2a', x: 10, y: 30, width: 30, height: 10 }, // belongs to line 2
+      { str: 'line1a', x: 10, y: 10, width: 30, height: 10 }, // belongs to line 1
+      { str: 'line2b', x: 50, y: 30, width: 30, height: 10 }, // belongs to line 2
+      { str: 'line1b', x: 50, y: 10, width: 30, height: 10 }, // belongs to line 1
+    ];
+    const score = orderScore(items);
+    expect(score).toBeLessThan(1); // cross-line inversion detected
+  });
+});
+
+describe('arabicFrac computation', () => {
+  it('computes arabicFrac as Arabic letters / total letters', () => {
+    const profile = profileTextLayer({
+      items: [
+        { str: 'مرحبا', x: 10, y: 10, width: 40, height: 12 },
+        { str: 'Hello', x: 60, y: 10, width: 30, height: 12 },
+      ],
+      pageArea: PAGE,
+      inkRatio: 0.05,
+      expectedScripts: ['arabic'],
+    });
+    expect(profile.arabicFrac).toBeCloseTo(5 / 10, 6);
+  });
+
+  it('arabicFrac is 0 when no letters', () => {
+    const profile = profileTextLayer({
+      items: [{ str: '123 !@#', x: 10, y: 10, width: 40, height: 12 }],
+      pageArea: PAGE,
+      inkRatio: 0.05,
+      expectedScripts: ['latin'],
+    });
+    expect(profile.arabicFrac).toBe(0);
+  });
+});
+
+describe('English title does not dilute Arabic body', () => {
+  it('broken-arabic not triggered by English title dominating char count', () => {
+    // Big English title + small Arabic body: scriptFrac would be diluted,
+    // but arabicFrac focuses on letter ratio. With Arabic < 50% of letters,
+    // broken-arabic should not trigger even with concatenated Arabic tokens.
+    const profile = profileTextLayer({
+      items: [
+        { str: 'CHAPTER ONE: THE BEGINNING OF EVERYTHING', x: 10, y: 10, width: 300, height: 14 },
+        { str: 'مرحبالعربيةباللغةالعربية', x: 10, y: 40, width: 120, height: 12 },
+      ],
+      pageArea: { width: 612, height: 792 },
+      inkRatio: 0.05,
+      expectedScripts: ['arabic'],
+    });
+    // English title has 38 letters, Arabic has 23 letters → arabicFrac ≈ 0.38 < 0.5
+    expect(profile.arabicFrac).toBeLessThan(0.5);
+    expect(profile.class).not.toBe('broken-arabic');
+  });
+
+  it('broken-arabic triggered when Arabic dominates and tokens are disconnected', () => {
+    // Arabic body dominates (no big English title), tokens concatenated + LTR visual.
+    const profile = profileTextLayer({
+      items: [
+        { str: 'مرحبالعربيةباللغةالعربية', x: 10, y: 40, width: 200, height: 12 },
+        { str: 'نصمستمربدونمسافات', x: 220, y: 40, width: 150, height: 12 },
+      ],
+      pageArea: { width: 612, height: 792 },
+      inkRatio: 0.5,
+      expectedScripts: ['arabic'],
+    });
+    expect(profile.arabicFrac).toBeGreaterThanOrEqual(0.5);
+    expect(profile.arabicAvgTokenLength).toBeGreaterThan(14);
+    expect(profile.arabicLtrRunRatio).toBeGreaterThan(0.6);
+    expect(profile.class).toBe('broken-arabic');
   });
 });
 
