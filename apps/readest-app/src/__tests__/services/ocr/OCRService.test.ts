@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { recognizePage } from '@/services/ocr/OCRService';
 import { OCRCache } from '@/services/ocr/ocrCache';
+import { recognizePDFPage, recognizePage } from '@/services/ocr/OCRService';
+import * as scannedPageModule from '@/services/ocr/scannedPage';
+import { buildOCRFragment } from '@/services/ocr/textLayer';
 import type { OCRPageResult, OCRProvider, TextLayerItem } from '@/services/ocr/types';
 
 const page = {
@@ -60,8 +62,9 @@ describe('recognizePage', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
       drawImage: () => {},
       getImageData: (_x: number, _y: number, w: number, h: number) => ({
-        data: new Uint8ClampedArray(w * h * 4).fill(255),
+        data: new Uint8ClampedArray(w * h * 4).fill(0),
       }),
+      putImageData: () => {},
     } as unknown as CanvasRenderingContext2D);
     const provider = makeProvider();
     const outcome = await recognizePage({
@@ -195,5 +198,116 @@ describe('recognizePage', () => {
     expect(outcome.source).toBe('ocr');
     expect(outcome.result?.ocrVersion).toBe('Gemini:gemini-3.5-flash-lite');
     expect(outcome.result?.ocrVersion).toMatch(/^Gemini:/);
+  });
+});
+
+describe('recognizePDFPage', () => {
+  const fakeViewport: ViewportLike = {
+    width: 612,
+    height: 792,
+    convertToPdfPoint: (x: number, y: number) => [x, y],
+    convertToViewportPoint: (x: number, y: number) => [x, y],
+  };
+
+  const fakePage = {
+    getViewport: () => fakeViewport,
+    getTextContent: async () => ({ items: [] }),
+    render: () => ({ promise: Promise.resolve() }),
+  };
+  const fakeDoc = { getPage: async () => fakePage };
+
+  const arabicWords = [
+    {
+      text: 'الزكاة',
+      bbox: { x0: 100, y0: 100, x1: 200, y1: 120 },
+      confidence: 90,
+      paragraphIndex: 0,
+      lineIndex: 0,
+      script: 'arabic' as const,
+      dir: 'rtl' as const,
+    },
+    {
+      text: 'باب',
+      bbox: { x0: 210, y0: 100, x1: 250, y1: 120 },
+      confidence: 90,
+      paragraphIndex: 0,
+      lineIndex: 0,
+      script: 'arabic' as const,
+      dir: 'rtl' as const,
+    },
+    {
+      text: 'في',
+      bbox: { x0: 260, y0: 100, x1: 300, y1: 120 },
+      confidence: 90,
+      paragraphIndex: 0,
+      lineIndex: 0,
+      script: 'arabic' as const,
+      dir: 'rtl' as const,
+    },
+  ];
+
+  const geminiResult: OCRPageResult = {
+    text: 'الزكاة باب في',
+    words: arabicWords.map((w, i) => ({ ...w, index: i })),
+    lines: [],
+    paragraphs: [],
+    languages: ['ara'],
+    width: 612,
+    height: 792,
+    ocrVersion: 'Gemini:gemini-3.5-flash-lite',
+    logicalOrder: true,
+  };
+
+  it('preserves ocrVersion prefix and logicalOrder flag through recognizePDFPage + buildOCRFragment', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: () => {},
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        data: new Uint8ClampedArray(w * h * 4).fill(0),
+      }),
+      putImageData: () => {},
+    } as unknown as CanvasRenderingContext2D);
+
+    vi.spyOn(scannedPageModule, 'profileTextLayer').mockReturnValue({
+      itemCount: 0,
+      charCount: 20,
+      wordCount: 3,
+      letters: 20,
+      arabicLetters: 20,
+      alnumRatio: 1,
+      replacementRatio: 0,
+      controlRatio: 0,
+      scriptFrac: 1,
+      bboxCoverage: 1,
+      orderScore: 0,
+      inkRatio: 0.5,
+      presentationFormsRatio: 0,
+      arabicAvgTokenLength: 4,
+      arabicLtrRunRatio: 0,
+      class: 'broken-arabic',
+    } as any);
+
+    const provider = makeProvider(vi.fn(async () => geminiResult));
+    const outcome = await recognizePDFPage({
+      doc: fakeDoc as any,
+      pageNumber: 1,
+      textItems: [],
+      expectedScripts: ['arabic'],
+      provider,
+    });
+
+    expect(outcome.outcome.source).toBe('ocr');
+    expect(outcome.outcome.result?.ocrVersion).toMatch(/^Gemini:/);
+    expect(outcome.outcome.result?.logicalOrder).toBe(true);
+
+    const doc = document.implementation.createHTMLDocument('');
+    const pdfBoxes = arabicWords.map((_, i) => ({
+      x0: 50 + i * 10,
+      y0: 50 + i * 10,
+      x1: 100 + i * 10,
+      y1: 70 + i * 10,
+    }));
+    const fragment = buildOCRFragment(doc, outcome.outcome, pdfBoxes, fakeViewport, {});
+    const text = fragment.textContent?.trim().replace(/\s+/g, ' ') ?? '';
+    expect(text).toBe('الزكاة باب في');
   });
 });
