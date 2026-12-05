@@ -29,6 +29,17 @@ const DET_BOX_MIN_AREA = 100;
 
 type OrtSession = any;
 
+/** Load ort.min.js lazily via a <script> tag, resolving when (window as any).ort is available. */
+function loadOrtScript(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = new URL('/ocr/ort/ort.min.js', window.location.origin).href;
+    script.onload = () => resolve();
+    script.onerror = (err) => reject(new Error(`Failed to load ort.min.js: ${err}`));
+    document.head.appendChild(script);
+  });
+}
+
 interface LineBox {
   x0: number;
   y0: number;
@@ -276,9 +287,12 @@ export class PaddleOcrProvider implements OCRProvider {
     if (this.initPromise) return this.initPromise;
     this.initPromise = (async () => {
       try {
-        // onnxruntime-web is lazy-loaded only inside init(), never at module top level,
-        // so it cannot crash Android WebView on app boot before the user opens a PDF.
-        const ortModule = await import('onnxruntime-web');
+        // Load onnxruntime-web via external script tag — NEVER bundled into Next.js/Turbopack chunks.
+        // This keeps the app startup bundle 100% clean; ort.min.js is fetched only when OCR is needed.
+        if (!(window as any).ort) {
+          await loadOrtScript();
+        }
+        const ortModule = (window as any).ort;
         this.ort = ortModule as unknown as OrtSession;
         this.ort.env.wasm.wasmPaths = new URL('/ocr/ort/', window.location.origin).href;
         this.ort.env.wasm.numThreads = 1;

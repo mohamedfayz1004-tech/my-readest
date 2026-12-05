@@ -65,6 +65,48 @@ export const resetSettingsScrollPosition = () => {
   savedScroll = null;
 };
 
+/**
+ * ErrorBoundary wrapping OCRPanel so an error in OCR settings can NEVER
+ * blank the Library page or crash app startup. Falls back to a message
+ * and allows retry.
+ */
+class OcrPanelErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error: Error): { hasError: boolean; error: Error | null } {
+    return { hasError: true, error };
+  }
+
+  override componentDidCatch(error: Error, _info: React.ErrorInfo): void {
+    console.error('OCRPanel error boundary caught:', error);
+  }
+
+  override render(): React.ReactNode {
+    if (this.state.hasError) {
+      return (
+        <div className='p-4 border border-base-300 rounded-lg bg-base-200/50 text-base-content/70'>
+          <p className='font-medium'>OCR settings temporarily unavailable</p>
+          <p className='text-sm mt-2'>{this.state.error?.message ?? 'Unknown error'}</p>
+          <button
+            type='button'
+            onClick={() => this.setState({ hasError: false, error: null })}
+            className='btn btn-xs btn-ghost mt-2 text-base-content'
+          >
+            Retry
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 type TabConfig = {
   tab: SettingsPanelType;
   icon: React.ElementType;
@@ -632,10 +674,12 @@ const SettingsDialog: React.FC<{ bookKey: string }> = ({ bookKey }) => {
           )}
           {activePanel === 'AI' && <AIPanel />}
           {activePanel === 'OCR' && (
-            <OCRPanel
-              bookKey={bookKey}
-              onRegisterReset={(fn: () => void) => registerResetFunction('OCR', fn)}
-            />
+            <OcrPanelErrorBoundary>
+              <OCRPanel
+                bookKey={bookKey}
+                onRegisterReset={(fn: () => void) => registerResetFunction('OCR', fn)}
+              />
+            </OcrPanelErrorBoundary>
           )}
           {activePanel === 'Integrations' && <IntegrationsPanel />}
           {activePanel === 'Custom' && (
