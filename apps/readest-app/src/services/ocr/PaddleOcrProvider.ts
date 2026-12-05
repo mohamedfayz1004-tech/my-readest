@@ -276,9 +276,9 @@ export class PaddleOcrProvider implements OCRProvider {
     if (this.initPromise) return this.initPromise;
     this.initPromise = (async () => {
       try {
-        // @ts-ignore - onnxruntime-web installed at build time
-        const fn = new Function('return import("onnxruntime-web")');
-        const ortModule = await fn();
+        // onnxruntime-web is lazy-loaded only inside init(), never at module top level,
+        // so it cannot crash Android WebView on app boot before the user opens a PDF.
+        const ortModule = await import('onnxruntime-web');
         this.ort = ortModule as unknown as OrtSession;
         this.ort.env.wasm.wasmPaths = new URL('/ocr/ort/', window.location.origin).href;
         this.ort.env.wasm.numThreads = 1;
