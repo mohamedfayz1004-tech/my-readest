@@ -159,6 +159,16 @@ export class HybridOcrService implements OCRProvider {
 
     const languages = input.languages ?? ['eng'];
 
+    // Tier 1: IndexedDB Cache — instant hit if page already cached
+    if (this.config.cache && input.bookHash !== undefined && input.pageNumber !== undefined) {
+      const cached = await this.config.cache.get(input.bookHash, input.pageNumber);
+      if (cached) {
+        this.lastEngine = 'Cached';
+        this.lastFallbackReason = null;
+        return { ...cached.result, ocrVersion: `Cached:${cached.result.ocrVersion}` };
+      }
+    }
+
     // Determine which providers to try based on mode and online status
     const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
     const ordered = [...this.providers].filter((p) => p.enabled && p.provider);
@@ -175,7 +185,15 @@ export class HybridOcrService implements OCRProvider {
         const result = await tier.provider.recognizePage(input, onProgress);
         this.lastEngine = tier.name as 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR';
         this.lastFallbackReason = tried.length ? `${tried.join(' → ')} → ${tier.name}` : null;
-        return { ...result, ocrVersion: `${tier.name}:${result.ocrVersion}` };
+        const final = { ...result, ocrVersion: `${tier.name}:${result.ocrVersion}` };
+        // Persist to IndexedDB cache for instant future hits
+        if (this.config.cache && input.bookHash !== undefined && input.pageNumber !== undefined) {
+          void this.config.cache.set(input.bookHash, input.pageNumber, {
+            result: final,
+            pdfBoxes: [],
+          });
+        }
+        return final;
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         tried.push(tier.name);

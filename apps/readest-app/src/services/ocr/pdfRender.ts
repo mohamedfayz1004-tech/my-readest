@@ -80,3 +80,52 @@ export const inkRatioFromCanvas = (canvas: HTMLCanvasElement, sample = 64): numb
   const { data } = context.getImageData(0, 0, thumb.width, thumb.height);
   return computeInkRatio(data, thumb.width, thumb.height);
 };
+
+/** Preprocess a rendered page canvas for OCR: grayscale + contrast stretch +
+ * white margin border so edge characters aren't clipped. Modifies canvas in
+ * place and returns it for chaining. */
+export const preprocessForOcr = (canvas: HTMLCanvasElement): HTMLCanvasElement => {
+  const context = canvas.getContext('2d');
+  if (!context) return canvas;
+  const { width, height } = canvas;
+  const imageData = context.getImageData(0, 0, width, height);
+  const data = imageData.data;
+  const margin = Math.ceil(Math.min(width, height) * 0.02); // 2% margin each side
+
+  // Grayscale + contrast stretch in one pass: find min/max luminance first.
+  let minL = 255;
+  let maxL = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i]!;
+    const g = data[i + 1]!;
+    const b = data[i + 2]!;
+    const l = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (l < minL) minL = l;
+    if (l > maxL) maxL = l;
+  }
+  const range = maxL - minL;
+  const scale = range > 0 ? 255 / range : 1;
+
+  // Apply grayscale + contrast stretch, then draw a white margin border.
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      const r = data[i]!;
+      const g = data[i + 1]!;
+      const b = data[i + 2]!;
+      let l = 0.299 * r + 0.587 * g + 0.114 * b;
+      l = Math.min(255, Math.max(0, (l - minL) * scale));
+      data[i] = l;
+      data[i + 1] = l;
+      data[i + 2] = l;
+      // White margin border so edge characters aren't clipped by the OCR engine.
+      if (x < margin || x >= width - margin || y < margin || y >= height - margin) {
+        data[i] = 255;
+        data[i + 1] = 255;
+        data[i + 2] = 255;
+      }
+    }
+  }
+  context.putImageData(imageData, 0, 0);
+  return canvas;
+};

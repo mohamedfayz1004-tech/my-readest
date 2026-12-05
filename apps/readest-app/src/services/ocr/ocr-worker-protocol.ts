@@ -1,5 +1,5 @@
 // Message protocol between the OCR provider (main thread) and the worker.
-// Kept free of tesseract.js types so both sides and the tests can import it.
+// Kept free of engine-specific types so both sides and the tests can import it.
 
 import type { OCRLanguage, OCRPageResult } from './types';
 
@@ -23,6 +23,8 @@ export interface OCRRecognizeRequest {
   /** Optional sub-rectangle in canvas px. */
   rect?: { left: number; top: number; width: number; height: number };
   rotateAuto?: boolean;
+  /** OCR engine config (preserve_interword_spaces, psm, etc.). */
+  ocrConfig?: Record<string, string | number>;
 }
 
 export interface OCRTerminateRequest {

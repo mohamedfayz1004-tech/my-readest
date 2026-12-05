@@ -59,8 +59,6 @@ export {
 export {
   OCR_ASSETS,
   OCR_ASSET_BASE,
-  coreJsPath,
-  coreWasmPath,
   workerPath,
   modelFile,
   totalAssetBytes,

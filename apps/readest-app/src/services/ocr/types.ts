@@ -64,9 +64,9 @@ export interface OCRPageResult {
 }
 
 export type OCRProgressStatus =
-  | 'loading tesseract core'
-  | 'initializing tesseract'
-  | 'loading language traineddata'
+  | 'loading paddle models'
+  | 'initializing recognition'
+  | 'loading language models'
   | 'initializing api'
   | 'recognizing text'
   | 'done';
@@ -85,6 +85,10 @@ export interface OCRPageInput {
   /** Per-paragraph language plan; omitted means auto-detect from the page. */
   languages?: OCRLanguage[];
   signal?: AbortSignal;
+  /** Book hash for IndexedDB cache lookup (checked first by HybridOcrService). */
+  bookHash?: string;
+  /** Page number for IndexedDB cache lookup. */
+  pageNumber?: number;
 }
 
 export interface OCRProvider {

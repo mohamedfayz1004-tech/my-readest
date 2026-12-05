@@ -251,7 +251,7 @@ const FoliateViewer: React.FC<{
     text: string;
     error: boolean;
     progress: number;
-    engine?: 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR' | 'Tesseract';
+    engine?: 'Cached' | 'Gemini' | 'OpenRouter' | 'Groq' | 'Mistral' | 'PaddleOCR';
     fallbackReason?: string;
   } | null>(null);
   const lastOcrSection = useRef(0);
@@ -627,7 +627,7 @@ const FoliateViewer: React.FC<{
       if (cached) {
         const cachedEngine = (cached.result?.ocrVersion?.split(':')[0] ??
           undefined) as
-          | 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract' | undefined;
+          | 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | undefined;
         setCapsuleStatus({ text: 'Ready', error: false, progress: 100, engine: cachedEngine });
         setCapsuleOpen(false);
         const page = (await book.getPDFPage!(sectionIndex)) as {
@@ -743,7 +743,7 @@ const FoliateViewer: React.FC<{
           const entry = await cache.get(bookKey, pageNumber);
           const engine = entry?.result?.ocrVersion
             ?.split(':')[0] as
-            | 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR' | 'Tesseract'
+            | 'Cached' | 'Gemini' | 'OpenRouter' | 'PaddleOCR'
             | undefined;
           setCapsuleStatus({ text: 'Ready', error: false, progress: 100, engine });
           setCapsuleOpen(false);

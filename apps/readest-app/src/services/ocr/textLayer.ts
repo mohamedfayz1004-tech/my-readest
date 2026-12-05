@@ -185,7 +185,7 @@ const isArabicWord = (word: OCRWord): boolean => word.script === 'arabic';
 /**
  * Put an Arabic-dominant line into logical right-to-left order: Arabic runs
  * rightmost-first, embedded non-Arabic runs left-to-right, and runs themselves
- * ordered right-to-left. Tesseract normally emits logical order; this is a
+ * ordered right-to-left. Online engines normally emit logical order; this is a
  * guard against engines that emit visual left-to-right order.
  */
 export const orderLineWords = <T extends { word: OCRWord; box: OCRBBox }>(
