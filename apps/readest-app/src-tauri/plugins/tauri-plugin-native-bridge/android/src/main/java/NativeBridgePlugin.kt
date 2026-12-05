@@ -450,6 +450,9 @@ class NativeBridgePlugin(private val activity: Activity): Plugin(activity) {
     }
 
     override fun load(webView: WebView) {
+        // Enable WebView remote debugging so chrome://inspect / brave://inspect
+        // shows this WebView even on release builds — never blind to a black screen.
+        WebView.setWebContentsDebuggingEnabled(true)
         instance = this
         webViewRef = webView
         webView.setOnTouchListener { _, event -> nativePaper?.touch(event); false }

@@ -131,6 +131,38 @@ const devHmrPatchScript = `(${patchTauriHmrWebSocket.toString()})(${JSON.stringi
 // consumers fall back to `NEXT_PUBLIC_*` envs baked at build time on Tauri.
 const shouldInjectRuntimeConfig = process.env['NEXT_PUBLIC_APP_PLATFORM'] === 'web';
 
+// Boot-time fatal error overlay: if an uncaught error occurs in the first
+// 10 seconds AND #__next is still blank, show a readable red error box so
+// we are NEVER blind to a black screen on Android WebView.
+const bootErrorOverlayScript = `
+(() => {
+  const deadline = Date.now() + 10000;
+  let shown = false;
+  function show(msg: string, stack?: string) {
+    if (shown) return;
+    shown = true;
+    const el = document.getElementById('__next');
+    const box = document.createElement('div');
+    box.id = 'boot-error-overlay';
+    box.style.cssText = 'position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:2147483647;background:#7f1d1d;color:#fee2e2;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.4;padding:16px;box-sizing:border-box;overflow:auto;';
+    box.innerHTML = '<div style="margin-bottom:8px"><strong style="color:#fecaca">Winner Reader boot error</strong></div>' +
+      '<div style="white-space:pre-wrap;word-wrap:break-word">' + String(msg).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;") +
+      (stack ? '\\n\\nStack:\\n' + String(stack).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;") : '') + '</div>';
+    if (el) el.parentNode?.insertBefore(box, el);
+    else document.body?.appendChild(box);
+    window.addEventListener('error', (e) => { if (!shown && Date.now() < deadline) show(e.message, (e.error as any)?.stack); });
+    window.addEventListener('unhandledrejection', (e) => { if (!shown && Date.now() < deadline) show(String(e.reason), (e.reason as any)?.stack); });
+  }
+  window.addEventListener('error', (e) => { if (!shown && Date.now() < deadline) show(e.message, (e.error as any)?.stack); });
+  window.addEventListener('unhandledrejection', (e) => { if (!shown && Date.now() < deadline) show(String(e.reason), (e.reason as any)?.stack); });
+  setTimeout(() => {
+    if (!shown && document.getElementById('__next')?.children.length === 0) {
+      show('Blank screen after boot — #__next has no children');
+    }
+  }, 1000);
+})();
+`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   // Browser extensions can inject attributes on <html> before React hydrates it.
   return (
@@ -149,6 +181,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {shouldInjectDevHmrPatch ? (
           <script dangerouslySetInnerHTML={{ __html: devHmrPatchScript }} />
         ) : null}
+        <script dangerouslySetInnerHTML={{ __html: bootErrorOverlayScript }} />
       </head>
       <body>
         <ViewTransitions>
