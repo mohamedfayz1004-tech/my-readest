@@ -5,6 +5,7 @@ import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useEnv } from '@/context/EnvContext';
 import type { SystemSettings } from '@/types/settings';
+import { PaddleOcrProvider } from '@/services/ocr/PaddleOcrProvider';
 
 type OcrMode = 'auto' | 'offline-paddle';
 type OnlineProviderName = 'gemini' | 'openrouter' | 'groq' | 'mistral';
@@ -54,6 +55,35 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
   const mistralKey = settings.ocrMistralApiKey ?? '';
   const mistralModel = settings.ocrMistralModel ?? PROVIDER_MODELS.mistral;
   const readTablesDiagrams = settings.ocrReadTablesDiagrams ?? true;
+
+  // Offline OCR pack download state
+  const [offlinePackStatus, setOfflinePackStatus] = useState<'idle' | 'downloading' | 'ready' | 'fail'>('idle');
+  const [offlinePackProgress, setOfflinePackProgress] = useState<{ file: string; loaded: number; total: number } | null>(null);
+  const paddleProvider = new PaddleOcrProvider();
+
+  const checkOfflinePack = useCallback(async () => {
+    const cached = await paddleProvider.areModelsCached();
+    setOfflinePackStatus(cached ? 'ready' : 'idle');
+  }, []);
+
+  const downloadOfflinePack = useCallback(async () => {
+    setOfflinePackStatus('downloading');
+    setOfflinePackProgress(null);
+    try {
+      await paddleProvider.downloadModels((file, loaded, total) => {
+        setOfflinePackProgress({ file, loaded, total });
+      });
+      setOfflinePackStatus('ready');
+    } catch (error) {
+      setOfflinePackStatus('fail');
+      console.error('Offline OCR pack download failed:', error);
+    }
+  }, []);
+
+  // Check on mount
+  React.useEffect(() => {
+    void checkOfflinePack();
+  }, [checkOfflinePack]);
 
   const providerKeys: Record<OnlineProviderName, string> = {
     gemini: geminiKey,
@@ -350,14 +380,54 @@ export const OCRPanel: React.FC<OCRPanelProps> = ({ bookKey: _bookKey, onRegiste
               <span className='toggle-hand' />
             </button>
           </div>
+
+          {/* Offline OCR Pack download */}
+          <div className='flex flex-col gap-2 p-4 border border-base-300 rounded-lg bg-base-200/50'>
+            <div>
+              <span className='text-base-content/70 block'>{_('Offline OCR Pack (PaddleOCR)')}</span>
+              <span className='text-xs text-base-content/50'>
+                {_('Download ONNX models (~35 MB) once on Wi-Fi for fully offline OCR. Cached permanently in browser.')}
+              </span>
+            </div>
+            {offlinePackStatus === 'idle' && (
+              <button
+                type='button'
+                onClick={() => void downloadOfflinePack()}
+                className='btn btn-primary btn-sm'
+              >
+                {_('Download Offline OCR Pack (~35 MB)')}
+              </button>
+            )}
+            {offlinePackStatus === 'downloading' && (
+              <div className='flex items-center gap-2'>
+                <span className='text-xs text-base-content'>{offlinePackProgress?.file ?? ''}</span>
+                <progress
+                  value={offlinePackProgress?.loaded ?? 0}
+                  max={offlinePackProgress?.total ?? 1}
+                  className='progress w-full h-2'
+                />
+                {offlinePackProgress?.total && offlinePackProgress?.loaded !== undefined && (
+                  <span className='text-xs text-base-content/70'>
+                    {Math.round(((offlinePackProgress.loaded / offlinePackProgress.total) * 100))}%
+                  </span>
+                )}
+              </div>
+            )}
+            {offlinePackStatus === 'ready' && (
+              <span className='text-xs font-medium text-success'>✓ Offline Pack Ready</span>
+            )}
+            {offlinePackStatus === 'fail' && (
+              <span className='text-xs font-medium text-error'>✗ Download Failed</span>
+            )}
+          </div>
+
+          {/* Engine badge info */}
+          <div className='p-4 border border-base-300 rounded-lg bg-base-200/50 text-sm text-base-content/70'>
+            <p>{_('Engine badge shown on OCR pill: Cached / Gemini / OpenRouter / Groq / Mistral / PaddleOCR')}</p>
+            <p className='mt-2'>{_('Auto mode: tries IndexedDB cache → primary online provider → remaining online providers → PaddleOCR (offline)')}</p>
+          </div>
         </>
       )}
-
-      {/* Engine badge info */}
-      <div className='p-4 border border-base-300 rounded-lg bg-base-200/50 text-sm text-base-content/70'>
-        <p>{_('Engine badge shown on OCR pill: Cached / Gemini / OpenRouter / Groq / Mistral / PaddleOCR')}</p>
-        <p className='mt-2'>{_('Auto mode: tries IndexedDB cache → primary online provider → remaining online providers → PaddleOCR (offline)')}</p>
-      </div>
     </div>
   );
 };

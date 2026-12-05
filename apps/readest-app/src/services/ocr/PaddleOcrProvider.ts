@@ -12,11 +12,19 @@
 // @ts-ignore - onnxruntime-web types may not be installed; dynamic import handles runtime
 import type { OCRDirection, OCRPageInput, OCRPageResult, OCRProgress, OCRProvider, OCRScript, OCRWord } from './types';
 
-const DET_MODEL = '/ocr/paddle/det.onnx';
-const REC_AR_MODEL = '/ocr/paddle/rec_ar.onnx';
-const REC_EN_MODEL = '/ocr/paddle/rec_en.onnx';
 const AR_DICT = '/ocr/paddle/arabic_dict.txt';
 const EN_DICT = '/ocr/paddle/en_dict.txt';
+
+// Remote sources (HuggingFace + jsDelivr CDN) for on-demand download when
+// models are not present locally (Android APK keeps libreadestlib.so small by
+// not embedding 35+ MB of ONNX/WASM binaries).
+const DET_MODEL_REMOTE = 'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/ch_PP-OCRv4_det_infer.onnx';
+const REC_AR_MODEL_REMOTE = 'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/rec/arabic/rec.onnx';
+const REC_EN_MODEL_REMOTE = 'https://huggingface.co/xberg-io/paddleocr-onnx-models/resolve/main/en_PP-OCRv4_rec_infer.onnx';
+const ORT_WASM_REMOTE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm';
+
+const CACHE_NAME = 'winner-reader-ocr-models-v1';
+const MODEL_CACHE_KEYS = ['det.onnx', 'rec_ar.onnx', 'rec_en.onnx', 'ort-wasm-simd-threaded.wasm'];
 
 // Rec model requires height = 48 (verified: rec_ar.onnx and rec_en.onnx both accept [1,3,48,W])
 const REC_INPUT_HEIGHT = 48;
@@ -38,6 +46,66 @@ function loadOrtScript(): Promise<void> {
     script.onerror = (err) => reject(new Error(`Failed to load ort.min.js: ${err}`));
     document.head.appendChild(script);
   });
+}
+
+/** Cache API helpers for permanent offline model storage. */
+async function ocrCacheOpen(): Promise<Cache> {
+  return await caches.open(CACHE_NAME);
+}
+
+async function ocrCacheGet(key: string): Promise<ArrayBuffer | null> {
+  try {
+    const cache = await ocrCacheOpen();
+    const cached = await cache.match(key);
+    if (cached) return await cached.arrayBuffer();
+  } catch (_) {
+    // Cache API not available or key missing
+  }
+  return null;
+}
+
+async function ocrCacheSet(key: string, buffer: ArrayBuffer): Promise<void> {
+  try {
+    const cache = await ocrCacheOpen();
+    await cache.put(key, new Response(buffer, { headers: { 'Content-Type': 'application/octet-stream' } }));
+  } catch (_) {
+    // Best-effort cache; models will just re-download next time.
+  }
+}
+
+async function fetchModel(url: string, cacheKey: string, onProgress?: (loaded: number, total: number) => void): Promise<ArrayBuffer> {
+  // Try cache first
+  const cached = await ocrCacheGet(cacheKey);
+  if (cached) return cached;
+
+  // Remote download with progress
+  const response = await fetch(url, { cache: 'no-store' });
+  if (!response.ok) throw new Error(`Failed to download ${cacheKey}: ${response.status} ${response.statusText}`);
+
+  const total = response.headers.get('content-length') ? Number(response.headers.get('content-length')) : 0;
+  const reader = response.body!.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.byteLength;
+    onProgress?.(loaded, total ?? 0);
+  }
+
+  const result = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  // Store in cache (best-effort, fire-and-forget)
+  void ocrCacheSet(cacheKey, result.buffer);
+
+  return result.buffer;
 }
 
 interface LineBox {
@@ -71,6 +139,78 @@ export class PaddleOcrProvider implements OCRProvider {
   private initPromise: Promise<void> | null = null;
 
   constructor(_config: PaddleOcrConfig = {}) {
+  }
+
+  /** Check if all OCR models are already cached in the browser Cache API. */
+  async areModelsCached(): Promise<boolean> {
+    if (typeof caches === 'undefined') return false;
+    try {
+      const cache = await caches.open(CACHE_NAME);
+      for (const key of MODEL_CACHE_KEYS) {
+        if (!(await cache.match(key))) return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** Download all OCR models (ONNX + WASM) from remote sources and cache them permanently.
+   *  Reports progress via `onProgress(loaded, total)` for each file. */
+  async downloadModels(onProgress?: (file: string, loaded: number, total: number) => void): Promise<void> {
+    const files = [
+      { name: 'det.onnx', url: DET_MODEL_REMOTE, key: 'det.onnx' },
+      { name: 'rec_ar.onnx', url: REC_AR_MODEL_REMOTE, key: 'rec_ar.onnx' },
+      { name: 'rec_en.onnx', url: REC_EN_MODEL_REMOTE, key: 'rec_en.onnx' },
+      { name: 'ort-wasm-simd-threaded.wasm', url: ORT_WASM_REMOTE, key: 'ort-wasm-simd-threaded.wasm' },
+    ];
+
+    for (const file of files) {
+      // Skip if already cached
+      if (typeof caches !== 'undefined') {
+        try {
+          const cache = await caches.open(CACHE_NAME);
+          if (await cache.match(file.key)) continue;
+        } catch (_) {
+          // Cache not available, proceed to download
+        }
+      }
+
+      const response = await fetch(file.url, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`Failed to download ${file.name}: ${response.status} ${response.statusText}`);
+
+      const total = response.headers.get('content-length') ? Number(response.headers.get('content-length')) : 0;
+      const reader = response.body!.getReader();
+      const chunks: Uint8Array[] = [];
+      let loaded = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        loaded += value.byteLength;
+        onProgress?.(file.name, loaded, total);
+      }
+
+      const result = new Uint8Array(loaded);
+      let offset = 0;
+      for (const chunk of chunks) {
+        result.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+
+      // Store in cache (best-effort)
+      if (typeof caches !== 'undefined') {
+        try {
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put(file.key, new Response(result.buffer as ArrayBuffer, {
+            headers: { 'Content-Type': 'application/octet-stream' },
+          }));
+        } catch (_) {
+          // Best-effort cache
+        }
+      }
+    }
   }
 
   async recognizePage(
@@ -294,13 +434,20 @@ export class PaddleOcrProvider implements OCRProvider {
         }
         const ortModule = (window as any).ort;
         this.ort = ortModule as unknown as OrtSession;
-        this.ort.env.wasm.wasmPaths = new URL('/ocr/ort/', window.location.origin).href;
+
+        // Load ort-wasm-simd-threaded.wasm from cache or jsDelivr CDN.
+        // Pre-warm the Cache API for offline detection; onnxruntime loads the
+        // WASM binary from the CDN URL below on first use.
+        await fetchModel(ORT_WASM_REMOTE, 'ort-wasm-simd-threaded.wasm');
+        this.ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/';
+
         this.ort.env.wasm.numThreads = 1;
 
+        // Download detection + recognition models from HuggingFace (cached permanently in Cache API)
         const [detBuf, recArBuf, recEnBuf, arDictText, enDictText] = await Promise.all([
-          fetch(DET_MODEL).then((r) => r.arrayBuffer()),
-          fetch(REC_AR_MODEL).then((r) => r.arrayBuffer()),
-          fetch(REC_EN_MODEL).then((r) => r.arrayBuffer()),
+          fetchModel(DET_MODEL_REMOTE, 'det.onnx'),
+          fetchModel(REC_AR_MODEL_REMOTE, 'rec_ar.onnx'),
+          fetchModel(REC_EN_MODEL_REMOTE, 'rec_en.onnx'),
           fetch(AR_DICT).then((r) => r.text()),
           fetch(EN_DICT).then((r) => r.text()),
         ]);
