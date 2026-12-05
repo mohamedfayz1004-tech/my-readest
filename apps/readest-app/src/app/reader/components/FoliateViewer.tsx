@@ -498,7 +498,7 @@ const FoliateViewer: React.FC<{
       const textItems = await collectTextItemsFromPage(page, {
         width: viewport.width,
         height: viewport.height,
-      });
+      }, doc);
       const { outcome, pdfBoxes } = await recognizePDFPage({
         doc: pdfDoc as never,
         pageNumber: sectionIndex + 1,
@@ -513,6 +513,8 @@ const FoliateViewer: React.FC<{
             text: `Scanning page ${sectionIndex + 1} — ${percent}%`,
             error: false,
             progress: percent,
+            engine: provider.getLastEngine?.() ?? undefined,
+            fallbackReason: provider.getLastFallbackReason?.() ?? undefined,
           });
         },
       });
@@ -566,11 +568,11 @@ const FoliateViewer: React.FC<{
       await cache.clearBookCache(bookKey);
       ocrPages = 0;
       ocrWords = 0;
-      setCapsuleStatus({ text: 'OCR cache cleared', error: false, progress: 0 });
+      setCapsuleStatus({ text: 'OCR cache cleared', error: false, progress: 0, engine: provider.getLastEngine?.() ?? 'Cached', fallbackReason: provider.getLastFallbackReason?.() ?? undefined });
     };
     const onSleepTimeout = () => {
       queue.pause();
-      setCapsuleStatus({ text: 'OCR paused (sleep timer)', error: false, progress: 0 });
+      setCapsuleStatus({ text: 'OCR paused (sleep timer)', error: false, progress: 0, engine: provider.getLastEngine?.() ?? undefined, fallbackReason: provider.getLastFallbackReason?.() ?? undefined });
     };
     eventDispatcher.on('tts-sleep-timeout', onSleepTimeout);
     book.ocrPause = () => queue.pause();
@@ -2457,7 +2459,7 @@ const FoliateViewer: React.FC<{
                     value={preparingWindow.readyCount}
                     max={preparingWindow.windowSize}
                   />
-                  <div className='flex justify-between mt-1.5 text-[10px] text-base-content/50'>
+                  <div className='flex justify-between mt-1.5 text-xs text-base-content/50'>
                     <button
                       type='button'
                       disabled={!startNowEnabled}
@@ -2491,10 +2493,10 @@ const FoliateViewer: React.FC<{
                   <div className='flex items-center gap-2 mb-1'>
                     <span className='text-xs text-base-content/70'>{_('Engine')}</span>
                     <span
-                      className={clsx(
-                        'text-base-content/60 text-[10px] tabular-nums shrink-0 whitespace-nowrap',
-                        capsuleStatus.progress >= 100 ? 'text-success' : 'text-warning',
-                      )}
+                    className={clsx(
+                      'text-base-content/60 text-xs tabular-nums shrink-0 whitespace-nowrap',
+                      capsuleStatus.progress >= 100 ? 'text-success' : 'text-warning',
+                    )}
                     >
                       {capsuleStatus.engine ?? 'Waiting…'}
                     </span>

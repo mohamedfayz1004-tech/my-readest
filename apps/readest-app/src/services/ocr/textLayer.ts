@@ -42,24 +42,38 @@ export const collectTextItems = (doc: Document): TextLayerItem[] => {
 
 /** Text items from pdf.js's `page.getTextContent()`, avoiding DOM race
  * conditions where `.textLayer` spans haven't rendered yet. Transform items
- * ([xScale, 0, 0, yScale, x, y]) into viewport CSS-px TextLayerItems. */
+ * ([xScale, 0, 0, yScale, x, y]) into viewport CSS-px TextLayerItems.
+ * Falls back to reading `.textLayer` from `doc` when `page.getTextContent`
+ * is unavailable (native Android PDF path) or returns empty items. */
 export const collectTextItemsFromPage = async (
-  page: { getTextContent: () => Promise<{ items: Array<{ str: string; transform: number[] }> }> },
+  page: { getTextContent?: () => Promise<{ items: Array<{ str: string; transform: number[] }> }> },
   pageArea: PageArea,
+  doc?: Document,
 ): Promise<TextLayerItem[]> => {
-  const { items } = await page.getTextContent();
-  return items.map((item) => {
-    const [xScale, , yScale, , tx, ty] = item.transform ?? [1, 0, 0, 1, 0, 0];
-    const width = pageArea.width;
-    const height = pageArea.height;
-    return {
-      str: item.str ?? '',
-      x: (tx ?? 0) * width,
-      y: (ty ?? 0) * height,
-      width: Math.abs(xScale ?? 1) * width,
-      height: Math.abs(yScale ?? 1) * height,
-    };
-  });
+  if (page.getTextContent) {
+    const { items } = await page.getTextContent();
+    if (items.length > 0) {
+      return items.map((item) => {
+        const [xScale, , yScale, , tx, ty] = item.transform ?? [1, 0, 0, 1, 0, 0];
+        const width = pageArea.width;
+        const height = pageArea.height;
+        return {
+          str: item.str ?? '',
+          x: (tx ?? 0) * width,
+          y: (ty ?? 0) * height,
+          width: Math.abs(xScale ?? 1) * width,
+          height: Math.abs(yScale ?? 1) * height,
+        };
+      });
+    }
+  }
+  // Native Android PDF path: page.getTextContent is not implemented.
+  // Read real text items from the rendered DOM .textLayer instead.
+  if (doc) {
+    const domItems = collectTextItems(doc);
+    if (domItems.length > 0) return domItems;
+  }
+  return [];
 };
 
 /** Page-number-like line: optional brackets/dashes around Arabic or Western digits. */
