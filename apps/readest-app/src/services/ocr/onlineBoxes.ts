@@ -20,9 +20,16 @@ export const normalizeOnlineBoxes = (
         : 'pixels';
   // Text lines are wider than tall. If most boxes look taller-than-wide under
   // the prompt's [ymin,xmin,ymax,xmax] reading, the model used [xmin,ymin,xmax,ymax].
+  // Near-square boxes (w ≈ h) are ambiguous and don't vote, so a page of
+  // roughly-square glyphs won't flip the axis vote.
   let yFirst = 0;
   let xFirst = 0;
   for (const b of boxes) {
+    const w = Math.abs(b[3] - b[1]); // x-span under y-first reading
+    const h = Math.abs(b[2] - b[0]); // y-span under y-first reading
+    const span = Math.max(w, h);
+    const narrow = Math.max(1e-6, Math.min(w, h));
+    if (span < 1.5 * narrow) continue; // near-square — abstain
     if (b[3] - b[1] >= b[2] - b[0]) yFirst++;
     else xFirst++;
   }

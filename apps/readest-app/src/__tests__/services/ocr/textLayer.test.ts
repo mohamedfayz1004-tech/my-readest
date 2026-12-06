@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildOCRFragment,
   collectTextItems,
+  collectTextItemsFromPage,
   dominantLang,
   injectOCRSpans,
 } from '@/services/ocr/textLayer';
@@ -241,5 +242,107 @@ describe('textLayer', () => {
     expect(span.style.top).toBe('0%');
     expect(span.style.width).toBe('50%');
     expect(span.style.height).toBe('25%');
+  });
+
+  it('collectTextItemsFromPage treats pdf.js height: 0 as fontH * scale', async () => {
+    const fontH = 12; // from transform yScale magnitude
+    const scale = 2;
+    const pageHeight = 1000;
+    const page = {
+      getTextContent: async () => ({
+        items: [
+          // height: 0 (common pdf.js case) -> height must be fontH * scale = 24, never 1
+          { str: 'Hello', transform: [12, 0, 0, -12, 50, 700], width: undefined, height: 0 },
+          // missing width -> fontH * str.length * 0.5 * scale
+          { str: 'Hi', transform: [12, 0, 0, -12, 200, 300], width: undefined, height: undefined },
+        ],
+      }),
+    };
+    const viewport = {
+      width: pageHeight * scale,
+      height: pageHeight * scale,
+      scale,
+      convertToViewportPoint: (x: number, y: number) => [
+        x * scale,
+        pageHeight * scale - y * scale,
+      ],
+    };
+    const items = await collectTextItemsFromPage(page, viewport);
+
+    expect(items).toHaveLength(2);
+    // height: 0 / undefined -> fontH * scale, never collapsed to 1
+    expect(items[0]!.height).toBe(fontH * scale);
+    expect(items[1]!.height).toBe(fontH * scale);
+    // width missing -> str.length * fontH * 0.5 * scale
+    expect(items[1]!.width).toBe(2 * fontH * 0.5 * scale);
+
+    // top-down Y at scale != 1: pdf (x, 700) -> viewport top = 2000 - 1400 = 600; y = 600 - 24 = 576
+    expect(items[0]!.y).toBe(pageHeight * scale - 700 * scale - fontH * scale);
+    expect(items[0]!.x).toBe(50 * scale);
+  });
+});
+
+describe('textLayer pointerEvents + per-paragraph lang/dir', () => {
+  it('every <p> has pointer-events: none, every .ocr-word has pointer-events: auto', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    const para1 = Array.from({ length: 3 }, (_, i) => word(i, `p1w${i}`, 0, 'latin'));
+    para1.forEach((w) => {
+      w.paragraphIndex = 0;
+    });
+    const para2 = Array.from({ length: 3 }, (_, i) => word(i + 3, `p2w${i}`, 1, 'latin'));
+    para2.forEach((w) => {
+      w.paragraphIndex = 1;
+    });
+    const allWords = [...para1, ...para2];
+    const wordBoxes = allWords.map((_, i) => ({ x0: i * 15, y0: 0, x1: i * 15 + 12, y1: 10 }));
+    const fragment = buildOCRFragment(doc, outcome(allWords), wordBoxes, viewport, {
+      skipMarginalia: false,
+    });
+    const paras = fragment.querySelectorAll('p.ocr-paragraph');
+    expect(paras).toHaveLength(2);
+    for (const p of paras) {
+      expect((p as HTMLElement).style.pointerEvents).toBe('none');
+    }
+    const spans = fragment.querySelectorAll('span.ocr-word');
+    expect(spans).toHaveLength(6);
+    for (const s of spans) {
+      expect((s as HTMLElement).style.pointerEvents).toBe('auto');
+    }
+  });
+
+  it('per-paragraph dir follows that paragraph\'s own words (Arabic para rtl, English para ltr)', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    const arabic = Array.from({ length: 3 }, (_, i) => word(i, `كلمة${i}`, 0, 'arabic'));
+    arabic.forEach((w) => {
+      w.paragraphIndex = 0;
+    });
+    const english = Array.from({ length: 3 }, (_, i) => word(i + 3, `word${i}`, 1, 'latin'));
+    english.forEach((w) => {
+      w.paragraphIndex = 1;
+    });
+    const allWords = [...arabic, ...english];
+    const wordBoxes = allWords.map((_, i) => ({ x0: i * 15, y0: 0, x1: i * 15 + 12, y1: 10 }));
+    const fragment = buildOCRFragment(doc, outcome(allWords), wordBoxes, viewport, {
+      skipMarginalia: false,
+    });
+    const paras = fragment.querySelectorAll<HTMLElement>('p.ocr-paragraph');
+    expect(paras).toHaveLength(2);
+    expect(paras[0]!.dir).toBe('rtl');
+    expect(paras[0]!.lang).toBe('ar');
+    expect(paras[1]!.dir).toBe('ltr');
+    expect(paras[1]!.lang).toBe('en');
+  });
+
+  it('24px-tall box on 800px viewport produces fontSize ~22px (not 6px)', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    const wideViewport = { ...viewport, width: 800, height: 800 };
+    const words = [word(0, 'Hello', 0, 'latin')];
+    // box.y1 - box.y0 = 24 display pixels
+    const boxes = [{ x0: 0, y0: 0, x1: 100, y1: 24 }];
+    const fragment = buildOCRFragment(doc, outcome(words), boxes, wideViewport, {
+      skipMarginalia: false,
+    });
+    const span = fragment.querySelector<HTMLElement>('span.ocr-word')!;
+    expect(parseFloat(span.style.fontSize)).toBeCloseTo(22.08, 1);
   });
 });

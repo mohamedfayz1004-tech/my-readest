@@ -19,8 +19,10 @@ const keyOf = (bookHash: string, page: number): string => `${bookHash}:${page}`;
 
 const isValidCacheEntry = (entry: OCRCacheEntry): boolean => {
   if (!entry || entry.schemaVersion !== OCR_CACHE_SCHEMA_VERSION) return false;
-  if (!entry.result || entry.result.words.length === 0) return false;
-  if (entry.pdfBoxes.length !== entry.result.words.length) return false;
+  if (!entry.result || !Array.isArray(entry.result.words) || entry.result.words.length === 0)
+    return false;
+  if (!Array.isArray(entry.pdfBoxes) || entry.pdfBoxes.length !== entry.result.words.length)
+    return false;
   return true;
 };
 
@@ -79,16 +81,21 @@ export class OCRCache {
     });
   }
 
-  async set(bookHash: string, page: number, entry: OCRCacheEntry): Promise<void> {
-    if (!isValidCacheEntry(entry)) return;
+  async set(
+    bookHash: string,
+    page: number,
+    entry: Omit<OCRCacheEntry, 'schemaVersion'> & { schemaVersion?: number },
+  ): Promise<void> {
+    const normalized: OCRCacheEntry = { ...entry, schemaVersion: OCR_CACHE_SCHEMA_VERSION };
+    if (!isValidCacheEntry(normalized)) return;
     const key = keyOf(bookHash, page);
-    this.#memory.set(key, entry);
+    this.#memory.set(key, normalized);
     while (this.#memory.size > MEMORY_LIMIT) this.#memory.delete(this.#memory.keys().next().value!);
     const db = await this.#open();
     if (!db) return;
     await new Promise<void>((resolve) => {
       const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).put({ ...entry, schemaVersion: OCR_CACHE_SCHEMA_VERSION }, key);
+      tx.objectStore(STORE).put(normalized, key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });

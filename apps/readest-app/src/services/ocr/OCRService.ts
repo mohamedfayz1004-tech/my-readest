@@ -5,6 +5,7 @@
 // modified, and results live in the separate removable cache.
 
 import { OCR_ASSETS } from './ocrAssets';
+import { OCR_CACHE_SCHEMA_VERSION, type OCRCacheEntry } from './indexedDBCache';
 import { collectTextItemsFromPage } from './textLayer';
 import { canvasBoxToPdf, canvasBoxToDisplay, type ViewportLike } from './ocrGeometry';
 import { profileTextLayer, TEXT_LAYER_THRESHOLDS } from './scannedPage';
@@ -47,6 +48,18 @@ export interface RecognizePageParams {
     set(bookHash: string, page: number, value: unknown): Promise<void>;
   };
   bookHash?: string;
+}
+
+export interface RecognizePDFPageParams extends Omit<RecognizePageParams, 'cache'> {
+  cache?: {
+    get(bookHash: string, page: number): Promise<OCRCacheEntry | undefined>;
+    set(
+      bookHash: string,
+      page: number,
+      entry: Omit<OCRCacheEntry, 'schemaVersion'> & { schemaVersion?: number },
+    ): Promise<void>;
+    delete?(bookHash: string, page: number): Promise<void>;
+  };
 }
 
 const DEFAULT_SCALE = 1.5;
@@ -120,7 +133,9 @@ export const recognizePage = async (params: RecognizePageParams): Promise<OCRPag
 
   if (params.cache && params.bookHash) {
     const cached = await params.cache.get<OCRPageResult>(params.bookHash, params.pageNumber);
-    if (cached && cached.words.length > 0) return { source: 'ocr', profile, result: cached };
+    if (cached && cached.words.length > 0) {
+      return { source: 'ocr', profile, result: cached };
+    }
   }
 
   const languages = languagesFor(params.expectedScripts, params.languages);
@@ -174,18 +189,15 @@ export interface OCRPDFPageOutcome {
   scale: number;
 }
 
-interface CachedPDFPage {
-  result: OCRPageResult;
-  pdfBoxes: OCRBBox[];
-}
-
 /**
  * PDF-space entry point used by the reader. Renders offscreen at a bounded
  * scale, profiles the existing text layer, and only then runs OCR. Boxes are
  * returned in PDF points so the display text layer can be rebuilt on every
  * zoom/resize without re-running recognition. The source PDF is never mutated.
  */
-export const recognizePDFPage = async (params: RecognizePageParams): Promise<OCRPDFPageOutcome> => {
+export const recognizePDFPage = async (
+  params: RecognizePDFPageParams,
+): Promise<OCRPDFPageOutcome> => {
   if (!params.doc) {
     throw new Error(
       'OCR: pdf document is undefined — recognizePDFPage called without a PDFDocumentProxy',
@@ -216,6 +228,8 @@ export const recognizePDFPage = async (params: RecognizePageParams): Promise<OCR
   const longest = Math.max(baseViewport.width, baseViewport.height);
   const scale = longest > OCR_MAX_EDGE ? baseScale * (OCR_MAX_EDGE / longest) : baseScale;
 
+  if (params.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
+
   let canvas: HTMLCanvasElement | null = null;
   try {
     const rendered = await renderPageToCanvas(params.doc, params.pageNumber, {
@@ -245,7 +259,7 @@ export const recognizePDFPage = async (params: RecognizePageParams): Promise<OCR
     }
 
     if (params.cache && params.bookHash) {
-      const cached = await params.cache.get<CachedPDFPage>(params.bookHash, params.pageNumber);
+      const cached = await params.cache.get(params.bookHash, params.pageNumber);
       if (
         cached &&
         cached.result.words.length > 0 &&
@@ -288,19 +302,24 @@ export const recognizePDFPage = async (params: RecognizePageParams): Promise<OCR
           scale,
         };
       }
+      if (params.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
       const mapped = mapResult(
         { ...result, ocrVersion: result.ocrVersion || OCR_ASSETS.version },
         viewport,
         params.displayViewport,
       );
-      if (params.cache && params.bookHash) {
+      if (params.cache && params.bookHash && !params.signal?.aborted) {
         await params.cache.set(params.bookHash, params.pageNumber, {
           result: mapped,
           pdfBoxes,
-        } satisfies CachedPDFPage);
+          schemaVersion: OCR_CACHE_SCHEMA_VERSION,
+        });
       }
       return { outcome: { source: 'ocr', profile, result: mapped }, pdfBoxes, scale };
     } catch (error) {
+      if (params.signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+        throw error;
+      }
       return {
         outcome: {
           source: 'text-layer',

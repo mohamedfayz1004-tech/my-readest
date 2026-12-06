@@ -209,6 +209,24 @@ describe('TTSController', () => {
     controller = new TTSController(mockAppService, mockView, false);
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    // jsdom has no layout engine: Range.getClientRects() always returns [].
+    // TTSController.#getHighlighter() requires length > 0, so stub it to a
+    // non-empty rect for tests that exercise word/sentence highlighting.
+    Object.defineProperty(Range.prototype, 'getClientRects', {
+      value: vi.fn(() => [new DOMRect(0, 0, 100, 20)] as unknown as DOMRectList),
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+      value: vi.fn(() => new DOMRect(0, 0, 100, 20)),
+      configurable: true,
+      writable: true,
+    });
+    // BufferedTTSClient (ttsReadestClient / ttsCustomClient) is not vi.mocked,
+    // so its real `init` is not a spy. Spy on it so `.not.toHaveBeenCalled()`
+    // assertions in the local-only test don't throw.
+    vi.spyOn(controller.ttsReadestClient, 'init');
+    vi.spyOn(controller.ttsCustomClient, 'init');
   });
 
   afterEach(async () => {
@@ -238,6 +256,9 @@ describe('TTSController', () => {
     // is still alive.
     await new Promise((resolve) => setTimeout(resolve, 0));
     vi.restoreAllMocks();
+    // Restore Range.prototype overrides that vi.restoreAllMocks cannot undo.
+    delete (Range.prototype as any).getClientRects;
+    delete (Range.prototype as any).getBoundingClientRect;
   });
 
   describe('iOS Web TTS silent audio ownership', () => {
@@ -957,6 +978,7 @@ describe('TTSController', () => {
       controller.dispatchSpeakWord(0);
       expect(addedKeys()).toEqual(['tts-highlight']);
       getOverlayer().add.mockClear();
+      controller.state = 'playing';
       controller.reapplyCurrentHighlight();
       expect(addedKeys()).toEqual(['tts-highlight']);
     });
@@ -1060,6 +1082,7 @@ describe('TTSController', () => {
       controller.dispatchSpeakWord(1);
 
       vi.mocked(mockView.getCFI).mockClear();
+      controller.state = 'playing';
       controller.reapplyCurrentHighlight();
 
       const getCFICalls = vi.mocked(mockView.getCFI).mock.calls;
@@ -1072,6 +1095,7 @@ describe('TTSController', () => {
       controller.prepareSpeakWords([]);
 
       vi.mocked(mockView.getCFI).mockClear();
+      controller.state = 'playing';
       controller.reapplyCurrentHighlight();
 
       const getCFICalls = vi.mocked(mockView.getCFI).mock.calls;

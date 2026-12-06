@@ -19,7 +19,7 @@ import type { TextLayerClass, TextLayerItem, TextLayerProfile } from './types';
 
 /** Versioned thresholds. Bump `version` when any default changes. */
 export const TEXT_LAYER_THRESHOLDS = {
-  version: 3,
+  version: 4,
   emptyCharCount: 0,
   strayCharMax: 4,
   replacementRatio: 0.05,
@@ -43,9 +43,11 @@ const ARABIC_TOKEN = /\p{Script=Arabic}/gu;
 // Non-global variant for .test() — avoids lastIndex state leaking between calls
 // (the /g flag on ARABIC_TOKEN causes skip-matching on repeated invocations).
 const HAS_ARABIC = /\p{Script=Arabic}/u;
-// Bidi/invisible format chars stripped before counting (ZWJ/ZWNJ kept).
+// Bidi/invisible format chars stripped before counting.
+// ZWJ/ZWNJ are included so Persian/Arabic pages (heavy ZWNJ usage) do not
+// exceed controlRatio and get misclassified as corrupted.
 const BIDI_FORMAT_CHARS =
-  /[\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069\u061C]/gu;
+  /[\u200C\u200D\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069\u061C]/gu;
 
 const stripBidiFormat = (text: string): string => text.replace(BIDI_FORMAT_CHARS, '');
 
@@ -99,30 +101,36 @@ export const unionArea = (boxes: { x0: number; y0: number; x1: number; y1: numbe
 
 /** Order score: cluster items into horizontal line bands first. Within a band,
  * both LTR and RTL horizontal orders are valid — never penalize X inversions.
- * Count only cross-line Y inversions (line bands jumping up/down vs document
- * order). Returns 1 for perfectly ordered (top-to-bottom bands), lower when
- * bands are out of sequence. */
+ * Count only cross-line Y inversions between items whose X spans overlap.
+ * Items in horizontally-disjoint spans (side-by-side columns) have no
+ * cross-column Y-order constraint and are skipped entirely. Returns 1 for
+ * perfectly ordered (top-to-bottom bands), lower when bands are out of sequence. */
 export const orderScore = (items: TextLayerItem[]): number => {
   const n = items.length;
   if (n < 2) return 1;
   const heights = items.map((it) => it.height).sort((a, b) => a - b);
   const medianHeight = heights[Math.floor(heights.length / 2)]!;
-  const bandThreshold = 0.6 * medianHeight;
+  const bandThreshold = Math.max(0.6 * medianHeight, 1);
 
-  // Sort indices by center Y
+  // Sort indices by center Y (top to bottom)
   const sortedIndices = items
     .map((item, index) => ({ index, centerY: item.y + item.height / 2 }))
     .sort((a, b) => a.centerY - b.centerY);
 
-  // Cluster into bands by center-Y proximity
+  // Cluster into bands by vertical overlap (>=50% of min height) or center-Y proximity
   const bands: number[][] = [];
   for (const { index } of sortedIndices) {
-    const centerY = items[index]!.y + items[index]!.height / 2;
+    const item = items[index]!;
+    const centerY = item.y + item.height / 2;
     let placed = false;
     for (const band of bands) {
-      const firstIdx = band[0]!;
-      const bandCenterY = items[firstIdx]!.y + items[firstIdx]!.height / 2;
-      if (Math.abs(centerY - bandCenterY) <= bandThreshold) {
+      const repIdx = band[0]!;
+      const rep = items[repIdx]!;
+      const repCenterY = rep.y + rep.height / 2;
+      const overlap = Math.min(item.y + item.height, rep.y + rep.height) - Math.max(item.y, rep.y);
+      const minHeight = Math.min(item.height, rep.height);
+      const overlaps = minHeight > 0 ? overlap / minHeight >= 0.5 : overlap > 0;
+      if (overlaps || Math.abs(centerY - repCenterY) <= bandThreshold) {
         band.push(index);
         placed = true;
         break;
@@ -141,18 +149,29 @@ export const orderScore = (items: TextLayerItem[]): number => {
     }
   });
 
-  // Count cross-line Y inversions: item i before item j in document order
-  // but band[i] > band[j] (a lower band appears before an upper band).
+  // Count inversions over CROSS-BAND item pairs whose X spans overlap.
+  // Same-band pairs are skipped (within-line order is never penalized).
+  // Horizontally-disjoint pairs (side-by-side columns) are skipped — no
+  // cross-column Y-order constraint exists.
+  let crossPairs = 0;
   let inversions = 0;
   for (let i = 0; i < n; i++) {
     const bandI = itemToBand.get(i)!;
+    const itemI = items[i]!;
     for (let j = i + 1; j < n; j++) {
-      if (bandI > itemToBand.get(j)!) inversions++;
+      const bandJ = itemToBand.get(j)!;
+      if (bandI === bandJ) continue;
+      const itemJ = items[j]!;
+      const overlapX =
+        Math.min(itemI.x + Math.max(itemI.width, 1), itemJ.x + Math.max(itemJ.width, 1)) -
+        Math.max(itemI.x, itemJ.x);
+      if (overlapX <= 0) continue; // different columns — no Y-order constraint
+      crossPairs++;
+      if (bandI > bandJ) inversions++;
     }
   }
 
-  const pairs = (n * (n - 1)) / 2;
-  return 1 - (2 * inversions) / pairs;
+  return crossPairs === 0 ? 1 : 1 - (2 * inversions) / crossPairs;
 };
 
 /** Fraction of same-line Arabic item pairs whose x increases (visual LTR). */
@@ -183,13 +202,11 @@ export const classifyTextLayer = (profile: Omit<TextLayerProfile, 'class'>): Tex
     profile.charCount > 0 && profile.charCount < t.strayCharMax && profile.letters === 0;
   if (profile.charCount === 0 || strayPunctOnly) return 'empty';
   // Broken Arabic layer: strong evidence of concatenated / missing-space
-  // Arabic text. Clean Arabic PDFs never reach here. Requires Arabic to be
-  // at least half of all letters (English titles/headers don't dilute the
-  // Arabic body ratio via scriptFrac) AND both disconnected-token and
-  // visual-LTR signals to be present.
+  // Arabic text. Clean Arabic PDFs never reach here. Requires at least 30
+  // Arabic letters (tiny stray fragments on English pages don't trigger OCR)
+  // AND both disconnected-token and visual-LTR signals to be present.
   if (
-    profile.arabicFrac >= 0.5 &&
-    profile.charCount >= 40 &&
+    profile.arabicLetters >= 30 &&
     profile.arabicAvgTokenLength > t.arabicAvgTokenLength &&
     profile.arabicLtrRunRatio > t.arabicLtrRunRatio
   ) {
@@ -217,7 +234,7 @@ export const classifyTextLayer = (profile: Omit<TextLayerProfile, 'class'>): Tex
   // only for non-Arabic pages. Clean Arabic pages aren't flagged just because
   // pdf.js emits RTL items in right-to-left visual order.
   const normalArabic =
-    profile.scriptFrac >= 0.8 &&
+    profile.arabicFrac >= 0.5 &&
     profile.arabicAvgTokenLength > 0 &&
     profile.arabicAvgTokenLength <= t.arabicAvgTokenLength;
   if (profile.orderScore < t.misorderedScore && !normalArabic) return 'misordered';

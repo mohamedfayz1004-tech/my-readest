@@ -11,14 +11,18 @@
 
 // @ts-ignore - onnxruntime-web types may not be installed; dynamic import handles runtime
 import type {
+  OCRBBox,
   OCRDirection,
+  OCRLine,
   OCRPageInput,
   OCRPageResult,
+  OCRParagraph,
   OCRProgress,
   OCRProvider,
   OCRScript,
   OCRWord,
 } from './types';
+import { detectLineScriptDir, sliceLineWords } from './onlineBlocks';
 
 const AR_DICT = '/ocr/paddle/arabic_dict.txt';
 const EN_DICT = '/ocr/paddle/en_dict.txt';
@@ -49,6 +53,25 @@ const DET_THRESH = 0.3;
 const DET_BOX_SCORE_THRESH = 0.5;
 const DET_UNCLIP_RATIO = 1.5;
 const DET_BOX_MIN_AREA = 100;
+
+// Arabic letters (excludes Arabic-Indic digits ٠-٩ / ٠-٩ and Arabic punctuation ، ; ؟)
+// used for the "has any Arabic letter" guard in reverseArabicLine.
+const ARABIC_LETTERS_RE = /[\u0621-\u063A\u0641-\u064A\u0671-\u06D3\u06D5\u06EE-\u06EF\u06FA-\u06FC\u06FF\u0750-\u077F\u08A0-\u08FF]/u;
+// Arabic letters + harakat + tatweel, EXCLUDING Arabic-Indic digits (LTR) and Arabic punctuation.
+const ARABIC_RUN = /[\u0621-\u063A\u0641-\u064A\u0671-\u06D3\u06D5\u06EE-\u06EF\u06FA-\u06FC\u06FF\u0750-\u077F\u08A0-\u08FF\u0640\u064B-\u065F\u0670\u06D6-\u06ED]/u;
+// Edge/bracket punctuation that migrates to the logical side of an Arabic token.
+const EDGE_PUNCT_RE = /^[.،؛:!?؟()[\]{}«»"']+/;
+const TRAILING_PUNCT_RE = /[.،؛:!?؟()[\]{}«»"']+$/;
+const BRACKET_MIRROR: Record<string, string> = {
+  '(': ')',
+  ')': '(',
+  '[': ']',
+  ']': '[',
+  '{': '}',
+  '}': '{',
+  '«': '»',
+  '»': '«',
+};
 
 type OrtSession = any;
 
@@ -133,7 +156,7 @@ async function fetchModel(
   return result.buffer;
 }
 
-interface LineBox {
+export interface LineBox {
   x0: number;
   y0: number;
   x1: number;
@@ -141,7 +164,7 @@ interface LineBox {
   score: number;
 }
 
-interface RecWord {
+export interface RecWord {
   text: string;
   bbox: { x0: number; y0: number; x1: number; y1: number };
   confidence: number;
@@ -324,17 +347,61 @@ export class PaddleOcrProvider implements OCRProvider {
 
     onProgress?.({ id: 'paddleocr', status: 'recognizing text', progress: 40 });
 
-    // ---- Step 2: Recognition per line ----
+    // ---- Step 2: Sort detection boxes into reading-order bands ----
+    // Cluster boxes into horizontal bands by center-Y proximity (or >= 50% vertical
+    // overlap), order bands top-to-bottom, then within a band RTL (Arabic) or LTR.
+    const medianBoxHeight =
+      boxes.length > 0
+        ? boxes.map((b) => b.y1 - b.y0).sort((a, b) => a - b)[Math.floor(boxes.length / 2)]!
+        : 16;
+    const bandThreshold = Math.max(0.5 * medianBoxHeight, 4);
+
+    const sortedByY = [...boxes].sort((a, b) => {
+      const ay = a.y0 + (a.y1 - a.y0) / 2;
+      const by = b.y0 + (b.y1 - b.y0) / 2;
+      return ay - by;
+    });
+
+    const bands: LineBox[][] = [];
+    let currentBand: LineBox[] = [];
+    for (const box of sortedByY) {
+      if (currentBand.length === 0) {
+        currentBand = [box];
+      } else {
+        const prev = currentBand[currentBand.length - 1]!;
+        const py = prev.y0 + (prev.y1 - prev.y0) / 2;
+        const by = box.y0 + (box.y1 - box.y0) / 2;
+        const dy = Math.abs(by - py);
+        const vo = this.computeVerticalOverlap(prev, box);
+        if (dy <= bandThreshold || vo >= 0.5) {
+          currentBand.push(box);
+        } else {
+          bands.push(currentBand);
+          currentBand = [box];
+        }
+      }
+    }
+    if (currentBand.length > 0) bands.push(currentBand);
+
+    const orderedBoxes: LineBox[] = [];
+    for (const band of bands) {
+      band.sort((a, b) => (useArabic ? b.x0 - a.x0 : a.x0 - b.x0));
+      orderedBoxes.push(...band);
+    }
+
+    // ---- Step 3: Recognition per line ----
     const recSession = useArabic ? this.recArSession! : this.recEnSession!;
     const dict = useArabic ? this.arDict : this.enDict;
     const inputNames = recSession.inputNames ?? [];
     const inputName = inputNames.length > 0 ? inputNames[0]! : 'x';
     const TensorCtor = (this.ort as any).Tensor;
 
-    const allWords: RecWord[] = [];
+    const allLines: OCRLine[] = [];
+    const allWords: OCRWord[] = [];
+    let wordIndex = 0;
     let lineIndex = 0;
 
-    for (const box of boxes) {
+    for (const box of orderedBoxes) {
       if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
 
       const crop = this.cropLine(pixelData, box);
@@ -344,7 +411,6 @@ export class PaddleOcrProvider implements OCRProvider {
 
       const decoded = await this.recognizeLine(crop, recSession, inputName, dict, TensorCtor);
 
-      // Per-line recognition with tiling for very wide lines (recW > 1600)
       let lineText = decoded.text;
       const confidence = decoded.confidence;
 
@@ -354,108 +420,163 @@ export class PaddleOcrProvider implements OCRProvider {
       // When lang is Arabic, drop pure-Latin gibberish lines (0 Arabic chars, 0 digits)
       if (useArabic && !/[\u0600-\u06FF]/.test(lineText) && !/\d/.test(lineText)) continue;
 
-      // PP-OCRv3 Arabic outputs characters in visual RTL order (rightmost char
-      // first). reverseArabicLine fixes character order within each Arabic word,
-      // producing logical RTL reading order. Word order is preserved as-is.
-      if (/[\u0600-\u06FF]/.test(lineText)) {
+      // PP-OCRv3 Arabic outputs characters in visual RTL order. reverseArabicLine
+      // reverses token order and code points within Arabic runs, producing logical
+      // RTL reading order. Pure Latin/digit lines are not reversed.
+      if (useArabic && /[\u0600-\u06FF]/.test(lineText)) {
         lineText = this.reverseArabicLine(lineText);
       }
 
       if (!lineText.trim()) continue;
 
-      // Split line into words with proportional bboxes.
-      // reverseArabicLine fixed char order; word order is preserved as-is.
-      const wordsInLine = this.splitLineIntoWords(lineText, box, lineIndex, useArabic);
+      // Per-line direction/script from decoded logical text (not blindly from useArabic).
+      const { dir } = detectLineScriptDir(lineText, useArabic ? 'rtl' : 'ltr');
 
-      allWords.push(...wordsInLine);
-      lineIndex++;
+      // Split line into words with proportional bboxes (logical order preserved).
+      const wordsInLine = this.splitLineIntoWords(lineText, box, lineIndex, dir === 'rtl', confidence);
+
+      // Convert to OCRWord with sequential GLOBAL index, shared object identity.
+      const lineWords: OCRWord[] = wordsInLine.map((w) => ({
+        index: wordIndex++,
+        text: w.text,
+        bbox: { x0: w.bbox.x0, y0: w.bbox.y0, x1: w.bbox.x1, y1: w.bbox.y1 },
+        confidence: w.confidence,
+        paragraphIndex: -1, // filled by paragraph grouping
+        lineIndex,
+        script: dir === 'rtl' ? 'arabic' : 'latin',
+        dir,
+      }));
+
+      allWords.push(...lineWords);
+
+      // Union bbox of the line's words.
+      let lx0 = Infinity,
+        ly0 = Infinity,
+        lx1 = -Infinity,
+        ly1 = -Infinity;
+      for (const w of lineWords) {
+        lx0 = Math.min(lx0, w.bbox.x0);
+        ly0 = Math.min(ly0, w.bbox.y0);
+        lx1 = Math.max(lx1, w.bbox.x1);
+        ly1 = Math.max(ly1, w.bbox.y1);
+      }
+
+      const line: OCRLine = {
+        index: lineIndex++,
+        text: lineText,
+        bbox: { x0: lx0, y0: ly0, x1: lx1, y1: ly1 },
+        paragraphIndex: -1, // filled by paragraph grouping
+        dir,
+        words: lineWords,
+      };
+      allLines.push(line);
     }
 
     onProgress?.({ id: 'paddleocr', status: 'recognizing text', progress: 80 });
 
-    const dir: OCRDirection = useArabic ? 'rtl' : 'ltr';
-    // ---- Step 3: Sort words top-to-bottom + within line ----
-    // For Arabic, reverseArabicLine fixed char order within each word,
-    // so same-line words keep insertion order (x0 positions are still visual).
-    // For English, sort left-to-right within line.
-    allWords.sort((a, b) => {
-      const dy = a.bbox.y0 - b.bbox.y0;
-      if (Math.abs(dy) > 10) return dy;
-      return useArabic ? 0 : a.bbox.x0 - b.bbox.x0;
-    });
+    // ---- Step 4: Group LINES into paragraphs (same rules as online builder) ----
+    const medianLineHeight =
+      allLines.length > 0
+        ? allLines.map((l) => l.bbox.y1 - l.bbox.y0).sort((a, b) => a - b)[Math.floor(allLines.length / 2)]!
+        : 16;
 
-    // ---- Step 4: Group into paragraphs by vertical gap ----
-    const paragraphs = this.groupIntoParagraphs(allWords);
-
-    const script: OCRScript = useArabic ? 'arabic' : 'latin';
-    const fullText = allWords.map((w) => w.text).join(' ');
-
-    const ocrWords = allWords.map((w, i) => ({
-      index: i,
-      text: w.text,
-      bbox: w.bbox,
-      confidence: w.confidence,
-      paragraphIndex: w.paragraphIndex,
-      lineIndex: w.lineIndex,
-      script,
-      dir,
-    }));
-
-    // Build lines and paragraphs with proper word references
-    const toOcrWord = (w: RecWord, idxInParagraph: number): OCRWord => {
-      const allIdx = allWords.indexOf(w);
-      const base =
-        allIdx >= 0
-          ? ocrWords[allIdx]
-          : {
-              text: '',
-              bbox: { x0: 0, y0: 0, x1: 0, y1: 0 },
-              confidence: 0,
-              paragraphIndex: 0,
-              lineIndex: 0,
-              script,
-              dir,
-              index: 0,
-            };
-      return { ...base, index: idxInParagraph } as OCRWord;
+    const overlapPct = (a: OCRBBox, b: OCRBBox): number => {
+      const ox = Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0));
+      if (ox <= 0) return 0;
+      const minWidth = Math.min(a.x1 - a.x0, b.x1 - b.x0);
+      return minWidth > 0 ? ox / minWidth : 0;
     };
 
-    const resultLines = paragraphs.map((p, i) => ({
-      index: i,
-      text: p.text,
-      bbox: p.bbox,
-      paragraphIndex: i,
-      dir,
-      words: p.words.map((w, j) => toOcrWord(w, j)),
-    }));
+    const paragraphs: OCRParagraph[] = [];
+    let curLines: OCRLine[] = [];
+    let curBbox: OCRBBox | null = null;
 
-    const resultParagraphs = paragraphs.map((p, i) => ({
-      index: i,
-      text: p.text,
-      bbox: p.bbox,
-      script,
-      dir,
-      lines: [
-        {
-          index: 0,
-          text: p.text,
-          bbox: p.bbox,
-          paragraphIndex: i,
-          dir,
-          words: p.words.map((w, j) => toOcrWord(w, j)),
-        },
-      ],
-    }));
+    const finalizeParagraph = () => {
+      if (curLines.length === 0) return;
+      const pText = curLines.map((l) => l.text).join(' ');
+      // Derive paragraph script/dir from its own lines (majority letters).
+      let pArabic = 0;
+      let pLatin = 0;
+      for (const l of curLines) {
+        pArabic += (l.text.match(/\p{Script=Arabic}/u) || []).length;
+        pLatin += (l.text.match(/\p{Script=Latin}/u) || []).length;
+      }
+      let pScript: OCRScript;
+      let pDir: OCRDirection;
+      if (pArabic > pLatin) {
+        pScript = 'arabic';
+        pDir = 'rtl';
+      } else if (pLatin > pArabic) {
+        pScript = 'latin';
+        pDir = 'ltr';
+      } else if (pArabic + pLatin > 0) {
+        pScript = 'mixed';
+        pDir = pArabic >= pLatin ? 'rtl' : 'ltr';
+      } else {
+        pScript = 'other';
+        pDir = useArabic ? 'rtl' : 'ltr';
+      }
+      paragraphs.push({
+        index: paragraphs.length,
+        text: pText,
+        bbox: curBbox!,
+        script: pScript,
+        dir: pDir,
+        lines: curLines,
+      });
+      curLines = [];
+      curBbox = null;
+    };
+
+    for (let i = 0; i < allLines.length; i++) {
+      const line = allLines[i]!;
+      line.paragraphIndex = paragraphs.length;
+      if (curLines.length === 0) {
+        curLines = [line];
+        curBbox = { ...line.bbox };
+      } else {
+        const prev = curLines[curLines.length - 1]!;
+        const gap = line.bbox.y0 - prev.bbox.y1;
+        const overlap = overlapPct(line.bbox, prev.bbox);
+        const dirChanged = line.dir !== prev.dir;
+        if (gap > 0.8 * medianLineHeight || overlap < 0.25 || dirChanged) {
+          finalizeParagraph();
+          curLines = [line];
+          curBbox = { ...line.bbox };
+        } else {
+          curLines.push(line);
+          curBbox = {
+            x0: Math.min(curBbox!.x0, line.bbox.x0),
+            y0: Math.min(curBbox!.y0, line.bbox.y0),
+            x1: Math.max(curBbox!.x1, line.bbox.x1),
+            y1: Math.max(curBbox!.y1, line.bbox.y1),
+          };
+        }
+      }
+    }
+    finalizeParagraph();
+
+    // Assign paragraphIndex to lines and words (shared object references).
+    for (const p of paragraphs) {
+      for (const l of p.lines) {
+        l.paragraphIndex = p.index;
+        for (const w of l.words) {
+          w.paragraphIndex = p.index;
+        }
+      }
+    }
+
+    const fullText = allLines.map((l) => l.text).join('\n');
 
     const result: OCRPageResult = {
       text: fullText,
-      words: ocrWords,
-      lines: resultLines,
-      paragraphs: resultParagraphs,
+      words: allWords,
+      lines: allLines,
+      paragraphs,
       languages,
       width: input.width,
       height: input.height,
-      ocrVersion: 'paddleocr-onnx-v5',
+      ocrVersion: 'PaddleOCR:paddleocr-onnx-v5-rtl2',
       logicalOrder: true,
     };
 
@@ -901,8 +1022,8 @@ export class PaddleOcrProvider implements OCRProvider {
     return merged;
   }
 
-  // Per-line recognition with horizontal tiling for very wide lines (recW > 1600).
-  // Tiles overlap slightly so Arabic ligatures at tile boundaries aren't split.
+  // Single rec inference on a crop (resized to H=48, dynamic W). recW is clamped
+  // to [REC_INPUT_WIDTH, 2560]; preprocessRec resizes internally when clamped.
   private async recognizeLine(
     crop: { data: Uint8ClampedArray; width: number; height: number },
     recSession: OrtSession,
@@ -910,64 +1031,11 @@ export class PaddleOcrProvider implements OCRProvider {
     dict: string[],
     TensorCtor: any,
   ): Promise<{ text: string; confidence: number }> {
-    const recW = Math.max(
-      REC_INPUT_WIDTH,
-      Math.ceil((crop.width / crop.height) * REC_INPUT_HEIGHT),
+    const recW = Math.min(
+      2560,
+      Math.max(REC_INPUT_WIDTH, Math.ceil((crop.width / crop.height) * REC_INPUT_HEIGHT)),
     );
-
-    if (recW <= 1600) {
-      return this.runRecInference(crop, recW, recSession, inputName, dict, TensorCtor);
-    }
-
-    // Tile horizontally with 10% overlap and stitch results
-    const tileW = 1600;
-    const overlap = Math.round(tileW * 0.1);
-    let xOffset = 0;
-    let lineText = '';
-    let peakSum = 0;
-    let peakCount = 0;
-
-    while (xOffset < crop.width) {
-      const tileWidth = Math.min(tileW, crop.width - xOffset);
-      const tile = this.cropTile(
-        crop.data,
-        crop.width,
-        crop.height,
-        xOffset,
-        0,
-        tileWidth,
-        crop.height,
-      );
-      const tileRecW = Math.max(
-        REC_INPUT_WIDTH,
-        Math.ceil((tileWidth / crop.height) * REC_INPUT_HEIGHT),
-      );
-      const decoded = await this.runRecInference(
-        tile,
-        tileRecW,
-        recSession,
-        inputName,
-        dict,
-        TensorCtor,
-      );
-
-      if (lineText === '') {
-        lineText = decoded.text;
-      } else {
-        lineText += ' ' + decoded.text;
-      }
-      const wordCount = Math.max(1, decoded.text.split(/\s+/).length);
-      peakSum += decoded.confidence * wordCount;
-      peakCount += wordCount;
-
-      const newXOffset = xOffset + tileWidth - overlap;
-      if (newXOffset <= xOffset) break; // Tile too small for overlap: stop
-      xOffset = newXOffset;
-      if (xOffset >= crop.width) break;
-    }
-
-    const confidence = peakCount > 0 ? peakSum / peakCount : 0;
-    return { text: lineText, confidence };
+    return this.runRecInference(crop, recW, recSession, inputName, dict, TensorCtor);
   }
 
   // Single rec inference on a preprocessed crop
@@ -998,36 +1066,6 @@ export class PaddleOcrProvider implements OCRProvider {
     const T = dims[1]!;
     const C = dims[2]!;
     return this.ctcDecode(output as Float32Array, T, C, dict);
-  }
-
-  // Extract a sub-rectangle from a crop (no padding)
-  private cropTile(
-    data: Uint8ClampedArray,
-    srcW: number,
-    srcH: number,
-    x0: number,
-    y0: number,
-    w: number,
-    h: number,
-  ): { data: Uint8ClampedArray; width: number; height: number } {
-    const crop = new Uint8ClampedArray(w * h * 4);
-    for (let y = 0; y < h; y++) {
-      const srcY = y0 + y;
-      if (srcY < 0 || srcY >= srcH) continue;
-      const baseSrc = (srcY * srcW + x0) * 4;
-      const baseDst = y * w * 4;
-      for (let x = 0; x < w; x++) {
-        const srcX = x0 + x;
-        if (srcX < 0 || srcX >= srcW) continue;
-        const s = baseSrc + x * 4;
-        const d = baseDst + x * 4;
-        crop[d] = data[s]!;
-        crop[d + 1] = data[s + 1]!;
-        crop[d + 2] = data[s + 2]!;
-        crop[d + 3] = data[s + 3]!;
-      }
-    }
-    return { data: crop, width: w, height: h };
   }
 
   // ========================================================================
@@ -1180,26 +1218,54 @@ export class PaddleOcrProvider implements OCRProvider {
     return { text: result, confidence };
   }
 
-  // Reverse chars within each Arabic run, preserving run order and keeping
-  // embedded LTR Latin/digit tokens un-reversed. Splits into Arabic /
-  // non-Arabic runs, reverses chars within Arabic runs only.
+  // Reverse token order and reverse code points within Arabic runs only,
+  // producing logical RTL reading order from PP-OCR Arabic visual output.
+  // Pure Latin/digit lines (no Arabic letters) are returned unchanged.
   private reverseArabicLine(line: string): string {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) return '';
+    if (!ARABIC_LETTERS_RE.test(trimmed)) return trimmed;
+
+    const tokens = trimmed.split(/\s+/);
+    tokens.reverse();
+    return tokens.map((t) => this.transformToken(t)).join(' ');
+  }
+
+  // Segment a token into Arabic-run vs non-Arabic runs, reverse code points
+  // only inside Arabic runs, then migrate edge punctuation to the logical side
+  // (mirroring brackets) for tokens that contain at least one Arabic letter.
+  private transformToken(token: string): string {
     const runs: { arabic: boolean; text: string }[] = [];
     let i = 0;
-    while (i < line.length) {
-      const isArabic = /[\u0600-\u06FF]/.test(line[i]!);
+    while (i < token.length) {
+      const isArabic = ARABIC_RUN.test(token[i]!);
       let j = i;
-      while (j < line.length && /[\u0600-\u06FF]/.test(line[j]!) === isArabic) {
+      while (j < token.length && ARABIC_RUN.test(token[j]!) === isArabic) {
         j++;
       }
-      runs.push({ arabic: isArabic, text: line.slice(i, j) });
+      runs.push({ arabic: isArabic, text: token.slice(i, j) });
       i = j;
     }
-    const out: string[] = [];
-    for (const run of runs) {
-      out.push(run.arabic ? run.text.split('').reverse().join('') : run.text);
+    const hasArabic = runs.some((r) => r.arabic);
+    let result = runs
+      .map((r) => (r.arabic ? Array.from(r.text).reverse().join('') : r.text))
+      .join('');
+    if (hasArabic) {
+      const leading = EDGE_PUNCT_RE.exec(result)?.[0] ?? '';
+      const trailing = TRAILING_PUNCT_RE.exec(result)?.[0] ?? '';
+      if (leading || trailing) {
+        const coreStart = leading.length;
+        const coreEnd = Math.max(coreStart, result.length - trailing.length);
+        const core = result.slice(coreStart, coreEnd);
+        const mirror = (s: string) =>
+          s
+            .split('')
+            .map((c) => BRACKET_MIRROR[c] ?? c)
+            .join('');
+        result = mirror(trailing) + core + mirror(leading);
+      }
     }
-    return out.join('');
+    return result;
   }
 
   // ========================================================================
@@ -1211,81 +1277,15 @@ export class PaddleOcrProvider implements OCRProvider {
     box: LineBox,
     lineIndex: number,
     rtl: boolean = false,
+    confidence: number = 0.9,
   ): RecWord[] {
-    const words: RecWord[] = [];
-    const parts = lineText.split(/\s+/);
-    let charOffset = 0;
-
-    for (const part of parts) {
-      if (part.length === 0) continue;
-      // Proportional bbox within the line box, mirrored for RTL
-      const span = box.x1 - box.x0;
-      const fracStart = charOffset / Math.max(lineText.length, 1);
-      const fracEnd = (charOffset + part.length) / Math.max(lineText.length, 1);
-      const w0 = rtl ? box.x1 - Math.round(span * fracEnd) : box.x0 + Math.round(span * fracStart);
-      const w1 = rtl ? box.x1 - Math.round(span * fracStart) : box.x0 + Math.round(span * fracEnd);
-      words.push({
-        text: part,
-        bbox: { x0: w0, y0: box.y0, x1: w1, y1: box.y1 },
-        confidence: 0.9,
-        lineIndex,
-        paragraphIndex: 0, // filled later by groupIntoParagraphs
-      });
-      charOffset += part.length + 1; // +1 for the space
-    }
-
-    return words;
-  }
-
-  private groupIntoParagraphs(words: RecWord[]): Array<{
-    text: string;
-    bbox: { x0: number; y0: number; x1: number; y1: number };
-    words: RecWord[];
-  }> {
-    if (words.length === 0) return [];
-
-    const paragraphs: Array<{
-      text: string;
-      bbox: { x0: number; y0: number; x1: number; y1: number };
-      words: RecWord[];
-    }> = [];
-
-    let current: RecWord[] = [words[0]!];
-
-    for (let i = 1; i < words.length; i++) {
-      const prev = words[i - 1]!;
-      const curr = words[i]!;
-      const gap = curr.bbox.y0 - prev.bbox.y1;
-
-      // New paragraph if vertical gap > 1.5x average line height
-      const lineHeight = prev.bbox.y1 - prev.bbox.y0;
-      if (gap > lineHeight * 1.5) {
-        paragraphs.push(this.makeParagraph(current));
-        current = [curr];
-      } else {
-        current.push(curr);
-      }
-    }
-    paragraphs.push(this.makeParagraph(current));
-    return paragraphs;
-  }
-
-  private makeParagraph(words: RecWord[]): {
-    text: string;
-    bbox: { x0: number; y0: number; x1: number; y1: number };
-    words: RecWord[];
-  } {
-    const text = words.map((w) => w.text).join(' ');
-    let x0 = Infinity,
-      y0 = Infinity,
-      x1 = -Infinity,
-      y1 = -Infinity;
-    for (const w of words) {
-      x0 = Math.min(x0, w.bbox.x0);
-      y0 = Math.min(y0, w.bbox.y0);
-      x1 = Math.max(x1, w.bbox.x1);
-      y1 = Math.max(y1, w.bbox.y1);
-    }
-    return { text, bbox: { x0, y0, x1, y1 }, words };
+    const sliced = sliceLineWords(lineText, { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 }, rtl ? 'rtl' : 'ltr');
+    return sliced.map((s) => ({
+      text: s.text,
+      bbox: { x0: s.bbox.x0, y0: s.bbox.y0, x1: s.bbox.x1, y1: s.bbox.y1 },
+      confidence,
+      lineIndex,
+      paragraphIndex: 0, // filled later by paragraph grouping
+    }));
   }
 }

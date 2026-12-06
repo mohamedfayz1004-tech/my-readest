@@ -35,15 +35,28 @@ export type OnlineOcrPromptConfig = {
 };
 
 export const buildOnlineOcrPrompt = (config: OnlineOcrPromptConfig): string => {
-  const isArabic = config.languages.includes('ara');
-  const langLabel = isArabic ? 'Arabic' : 'English';
+  const hasArabic = config.languages.includes('ara');
+  const hasEnglish = config.languages.includes('eng');
   const parts = [BASE_INSTRUCTIONS];
 
   if (config.includeTableDiagramNarration) {
     parts.push(TABLE_DIAGRAM_NARRATION);
   }
 
-  parts.push(`\nAll output must be in ${langLabel}, matching the language of the page content.\nReturn the JSON object now:`);
+  let langInstruction: string;
+  if (hasArabic && hasEnglish) {
+    langInstruction =
+      '\nOutput language: preserve each line\'s original language — Arabic lines stay Arabic, English lines stay English. Never translate. Do not convert Arabic to English or vice versa. Preserve any embedded Latin terms within Arabic lines as-is, and any embedded Arabic within English lines as-is.\n';
+  } else if (hasArabic) {
+    langInstruction =
+      '\nOutput language: Arabic. Preserve any embedded Latin/English terms within Arabic lines as-is — never translate them to Arabic. Do not translate any content.\n';
+  } else {
+    langInstruction =
+      '\nOutput language: English. Preserve any embedded Arabic terms within English lines as-is — never translate them to English. Do not translate any content.\n';
+  }
+
+  parts.push(langInstruction);
+  parts.push('Return the JSON object now:');
 
   return parts.join('\n');
 };

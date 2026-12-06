@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OCRCache } from '@/services/ocr/ocrCache';
 import { recognizePDFPage, recognizePage } from '@/services/ocr/OCRService';
+import { OCRCache as IDBCache } from '@/services/ocr/indexedDBCache';
 import * as scannedPageModule from '@/services/ocr/scannedPage';
 import { buildOCRFragment } from '@/services/ocr/textLayer';
 import type { OCRPageResult, OCRProvider, TextLayerItem } from '@/services/ocr/types';
+import type { ViewportLike } from '@/services/ocr/ocrGeometry';
 
 const page = {
   getViewport: () => ({
@@ -309,5 +311,103 @@ describe('recognizePDFPage', () => {
     const fragment = buildOCRFragment(doc, outcome.outcome, pdfBoxes, fakeViewport, {});
     const text = fragment.textContent?.trim().replace(/\s+/g, ' ') ?? '';
     expect(text).toBe('الزكاة باب في');
+  });
+
+  it('first recognizePDFPage call runs provider & persists; second hits cache (real OCRCache)', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: () => {},
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        data: new Uint8ClampedArray(w * h * 4).fill(0),
+      }),
+      putImageData: () => {},
+    } as unknown as CanvasRenderingContext2D);
+
+    vi.spyOn(scannedPageModule, 'profileTextLayer').mockReturnValue({
+      itemCount: 0,
+      charCount: 20,
+      wordCount: 3,
+      letters: 20,
+      arabicLetters: 20,
+      alnumRatio: 1,
+      replacementRatio: 0,
+      controlRatio: 0,
+      scriptFrac: 1,
+      bboxCoverage: 1,
+      orderScore: 0,
+      inkRatio: 0.5,
+      presentationFormsRatio: 0,
+      arabicAvgTokenLength: 4,
+      arabicLtrRunRatio: 0,
+      class: 'broken-arabic',
+    } as any);
+
+    const cache = new IDBCache();
+    const provider = makeProvider(vi.fn(async () => geminiResult));
+    const params = {
+      doc: fakeDoc as any,
+      pageNumber: 1,
+      textItems: [] as never[],
+      expectedScripts: ['arabic'] as const,
+      provider,
+      cache,
+      bookHash: 'book-ocr-s5',
+    };
+
+    const first = await recognizePDFPage(params);
+    expect(first.outcome.source).toBe('ocr');
+    expect(provider.recognizePage).toHaveBeenCalledTimes(1);
+
+    const second = await recognizePDFPage(params);
+    expect(second.outcome.source).toBe('ocr');
+    // Provider must NOT be called again — cache hit.
+    expect(provider.recognizePage).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborted signal does NOT write to cache', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: () => {},
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        data: new Uint8ClampedArray(w * h * 4).fill(0),
+      }),
+      putImageData: () => {},
+    } as unknown as CanvasRenderingContext2D);
+
+    vi.spyOn(scannedPageModule, 'profileTextLayer').mockReturnValue({
+      itemCount: 0,
+      charCount: 20,
+      wordCount: 3,
+      letters: 20,
+      arabicLetters: 20,
+      alnumRatio: 1,
+      replacementRatio: 0,
+      controlRatio: 0,
+      scriptFrac: 1,
+      bboxCoverage: 1,
+      orderScore: 0,
+      inkRatio: 0.5,
+      presentationFormsRatio: 0,
+      arabicAvgTokenLength: 4,
+      arabicLtrRunRatio: 0,
+      class: 'broken-arabic',
+    } as any);
+
+    const cache = new IDBCache();
+    const controller = new AbortController();
+    const provider = makeProvider(vi.fn(async () => geminiResult));
+    const params = {
+      doc: fakeDoc as any,
+      pageNumber: 1,
+      textItems: [] as never[],
+      expectedScripts: ['arabic'] as const,
+      provider,
+      cache,
+      bookHash: 'book-ocr-s5-abort',
+      signal: controller.signal,
+    };
+
+    controller.abort();
+    await expect(recognizePDFPage(params)).rejects.toThrow(DOMException);
+    // Nothing should be persisted after abort.
+    expect(await cache.get('book-ocr-s5-abort', 1)).toBeUndefined();
   });
 });

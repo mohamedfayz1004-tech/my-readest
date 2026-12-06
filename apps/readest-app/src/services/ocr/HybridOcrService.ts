@@ -102,6 +102,7 @@ export class HybridOcrService implements OCRProvider {
                 apiKey: this.config.openRouterApiKey,
                 baseUrl: resolveChatCompletionsUrl(this.config.openRouterBaseUrl ?? ''),
                 model: this.config.openRouterModel,
+                providerName: 'OpenRouter',
                 includeTableDiagramNarration: this.config.includeTableDiagramNarration,
               }),
               enabled: true,
@@ -118,6 +119,7 @@ export class HybridOcrService implements OCRProvider {
                   'https://api.groq.com/openai/v1/chat/completions',
                 ),
                 model: this.config.groqModel,
+                providerName: 'Groq',
                 includeTableDiagramNarration: this.config.includeTableDiagramNarration,
               }),
               enabled: true,
@@ -132,6 +134,7 @@ export class HybridOcrService implements OCRProvider {
                 apiKey: this.config.mistralApiKey,
                 baseUrl: resolveChatCompletionsUrl('https://api.mistral.ai/v1/chat/completions'),
                 model: this.config.mistralModel,
+                providerName: 'Mistral',
                 includeTableDiagramNarration: this.config.includeTableDiagramNarration,
               }),
               enabled: true,
@@ -207,9 +210,15 @@ export class HybridOcrService implements OCRProvider {
 
         this.lastEngine = tier.name as OcrEngineName;
         this.lastFallbackReason = tried.length ? `${tried.join(' → ')} → ${tier.name}` : null;
-        const final = { ...result, ocrVersion: `${tier.name}:${result.ocrVersion}` };
+        const prefix = `${tier.name}:`;
+        const ocrVersion =
+          result.ocrVersion && new RegExp(`^${prefix}`, 'i').test(result.ocrVersion)
+            ? result.ocrVersion
+            : `${prefix}${result.ocrVersion || 'unknown'}`;
+        const final = { ...result, ocrVersion };
         return final;
       } catch (error) {
+        if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
         if (error instanceof DOMException && error.name === 'AbortError') throw error;
         const msg = error instanceof Error ? error.message : String(error);
         tried.push(`${tier.name} (${msg})`);

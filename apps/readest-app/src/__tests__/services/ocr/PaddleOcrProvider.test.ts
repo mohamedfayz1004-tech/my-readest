@@ -1,46 +1,162 @@
 import { describe, expect, it } from 'vitest';
 import { PaddleOcrProvider } from '@/services/ocr/PaddleOcrProvider';
+import type { LineBox, RecWord } from '@/services/ocr/PaddleOcrProvider';
 
 describe('PaddleOcrProvider.reverseArabicLine', () => {
   const provider = new PaddleOcrProvider({ maxEdge: 960 });
   const reverseArabicLine = (provider as any).reverseArabicLine.bind(provider);
 
-  it('reverses both characters and word order for Arabic text', () => {
-    // rec_ar.onnx outputs chars reversed within each word AND words in
-    // reverse visual order. reverseArabicLine now preserves run order and
-    // reverses chars within each Arabic run only, producing logical RTL.
+  it('reverses token order and Arabic-run chars for full Arabic line', () => {
     const input = 'ةاكزلا باب يف اهيقف نوكي نا لماعلا طرش نمو';
-    const expected = 'الزكاة باب في فقيها يكون ان العامل شرط ومن';
-    expect(reverseArabicLine(input)).toBe(expected);
+    expect(reverseArabicLine(input)).toBe('ومن شرط العامل ان يكون فقيها في باب الزكاة');
   });
 
-  it('preserves embedded LTR numbers un-reversed', () => {
-    // Pure LTR content is returned unchanged (no Arabic runs to reverse).
+  it('keeps year digits un-reversed inside Arabic line', () => {
+    expect(reverseArabicLine('ةيراجتلا 2024 ةنسل')).toBe('لسنة 2024 التجارية');
+  });
+
+  it('moves PDF to the right of Arabic word', () => {
+    expect(reverseArabicLine('PDF ةخسن')).toBe('نسخة PDF');
+  });
+
+  it('keeps Arabic-Indic digits un-reversed', () => {
+    expect(reverseArabicLine('١٢٣ ةحفصلا')).toBe('الصفحة ١٢٣');
+  });
+
+  it('mirrors brackets to the logical side', () => {
+    expect(reverseArabicLine('(لماعلا طرش نمو)')).toBe('(ومن شرط العامل)');
+  });
+
+  it('returns pure digits unchanged', () => {
     expect(reverseArabicLine('123')).toBe('123');
   });
 
-  it('preserves embedded LTR English text un-reversed', () => {
+  it('returns pure Latin unchanged', () => {
     expect(reverseArabicLine('PDF')).toBe('PDF');
   });
 
   it('returns empty string for empty input', () => {
     expect(reverseArabicLine('')).toBe('');
   });
+});
 
-  it('locks Arabic char-order reversal (no regressions)', () => {
-    // rec_ar.onnx outputs chars reversed within each word in visual LTR order.
-    // reverseArabicLine reverses chars within each Arabic word while preserving
-    // word order, producing logical RTL Arabic.
-    const input = 'نال بتكلا ملاعلل تلالك لماعلل';
-    // Expected: reverse chars within each Arabic word, preserve word order.
-  // لان الكتب للعالم كلالت للعاململ (char-by-char reversal of each Arabic word)
-    const expected = String.fromCodePoint(
-      0x644, 0x627, 0x646, 0x20,
-      0x627, 0x644, 0x643, 0x62a, 0x628, 0x20,
-      0x644, 0x644, 0x639, 0x627, 0x644, 0x645, 0x20,
-      0x643, 0x644, 0x627, 0x644, 0x62a, 0x20,
-      0x644, 0x644, 0x639, 0x627, 0x645, 0x644
+describe('PaddleOcrProvider.splitLineIntoWords', () => {
+  const provider = new PaddleOcrProvider({ maxEdge: 960 });
+  const splitLineIntoWords = (provider as any).splitLineIntoWords.bind(provider);
+
+  it('slices an Arabic RTL line with rightmost word first', () => {
+    const box = { x0: 0, y0: 100, x1: 900, y1: 140, score: 0.9 } as LineBox;
+    const words = splitLineIntoWords('ومن باب الزكاة', box, 0, true, 0.95);
+
+    expect(words.map((w: RecWord) => w.text)).toEqual(['ومن', 'باب', 'الزكاة']);
+    // First logical Arabic word is rightmost (largest x1).
+    expect(words[0]!.bbox.x1).toBe(900);
+    // Last logical Arabic word is leftmost.
+    expect(words[2]!.bbox.x0).toBeLessThanOrEqual(1);
+    // Strictly decreasing x0 in logical order (RTL).
+    for (let i = 1; i < words.length; i++) {
+      expect(words[i]!.bbox.x0).toBeLessThan(words[i - 1]!.bbox.x0);
+    }
+    // Longer word gets a wider slice.
+    const wShort = words.find((w: RecWord) => w.text === 'ومن')!;
+    const wLong = words.find((w: RecWord) => w.text === 'الزكاة')!;
+    expect(wLong.bbox.x1 - wLong.bbox.x0).toBeGreaterThan(wShort.bbox.x1 - wShort.bbox.x0);
+    // Passed confidence is preserved.
+    for (const w of words) {
+      expect(w.confidence).toBe(0.95);
+      expect(w.lineIndex).toBe(0);
+    }
+  });
+
+  it('slices a Latin LTR line with leftmost word first', () => {
+    const box = { x0: 0, y0: 100, x1: 900, y1: 140, score: 0.9 } as LineBox;
+    const words = splitLineIntoWords('Hello world test', box, 0, false, 0.8);
+
+    expect(words.map((w: RecWord) => w.text)).toEqual(['Hello', 'world', 'test']);
+    expect(words[0]!.bbox.x0).toBe(0);
+    // Last word extends furthest right (within 1px rounding of the box edge).
+    expect(words[words.length - 1]!.bbox.x1).toBeGreaterThanOrEqual(898);
+    for (let i = 1; i < words.length; i++) {
+      expect(words[i]!.bbox.x0).toBeGreaterThan(words[i - 1]!.bbox.x0);
+    }
+    for (const w of words) {
+      expect(w.confidence).toBe(0.8);
+    }
+  });
+});
+
+describe('PaddleOcrProvider result assembly (pure)', () => {
+  it('builds 4 real lines in 2 paragraphs with shared word identity', async () => {
+    const provider = new PaddleOcrProvider({ maxEdge: 960 });
+    // Stub init and sessions so recognizePageInner proceeds without ORT.
+    (provider as any).init = async () => {};
+    (provider as any).detSession = {};
+    (provider as any).recArSession = {};
+    (provider as any).recEnSession = {};
+    (provider as any).ort = { Tensor: class Tensor {} };
+    (provider as any).arDict = [];
+    (provider as any).enDict = [];
+    (provider as any).getCanvasPixelData = () => ({
+      data: new Uint8ClampedArray(0),
+      width: 1000,
+      height: 1000,
+    });
+
+    // 4 boxes on 4 rows: 2 per paragraph, large gap between paragraphs.
+    const boxes: LineBox[] = [
+      { x0: 100, y0: 0, x1: 900, y1: 20, score: 0.9 },
+      { x0: 100, y0: 30, x1: 900, y1: 50, score: 0.9 },
+      { x0: 100, y0: 100, x1: 900, y1: 120, score: 0.9 },
+      { x0: 100, y0: 130, x1: 900, y1: 150, score: 0.9 },
+    ];
+    let recCall = 0;
+    (provider as any).runDetectionAsync = async () => boxes;
+    (provider as any).recognizeLine = async () => {
+      recCall++;
+      return {
+        text: ['كلمة أولى', 'كلمة ثانية', 'سطر ثالث', 'سطر رابع'][recCall - 1]!,
+        confidence: 0.9,
+      };
+    };
+
+    const canvas = document.createElement('canvas') as HTMLCanvasElement;
+    const result = await provider.recognizePage(
+      { image: canvas, width: 1000, height: 1000, languages: ['ara'] },
+      () => {},
     );
-    expect(reverseArabicLine(input)).toBe(expected);
+
+    // 4 real lines (not 2 fake paragraph-lines).
+    expect(result.lines).toHaveLength(4);
+    expect(result.ocrVersion).toBe('PaddleOCR:paddleocr-onnx-v5-rtl2');
+    expect(result.logicalOrder).toBe(true);
+
+    // 2 paragraphs split on the large vertical gap.
+    expect(result.paragraphs).toHaveLength(2);
+    expect(result.paragraphs[0]!.lines).toHaveLength(2);
+    expect(result.paragraphs[1]!.lines).toHaveLength(2);
+
+    // Global word index identity: every line.words[k] === result.words[word.index].
+    let expectedIndex = 0;
+    for (const line of result.lines) {
+      for (const w of line.words) {
+        expect(w.index).toBe(expectedIndex);
+        expect(w).toBe(result.words[expectedIndex]);
+        expect(w.lineIndex).toBe(line.index);
+        expectedIndex++;
+      }
+    }
+
+    // Paragraph index propagated to lines and words.
+    for (const p of result.paragraphs) {
+      for (const l of p.lines) {
+        expect(l.paragraphIndex).toBe(p.index);
+        for (const w of l.words) {
+          expect(w.paragraphIndex).toBe(p.index);
+        }
+      }
+    }
+
+    // Full text is lines joined by newline.
+    expect(result.text).toBe(result.lines.map((l) => l.text).join('\n'));
   });
 });

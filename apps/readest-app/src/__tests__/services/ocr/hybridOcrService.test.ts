@@ -337,3 +337,56 @@ describe('HybridOcrService multi-provider failover', () => {
     expect(result.text).toBe('text from Gemini');
   });
 });
+
+describe('HybridOcrService ocrVersion prefix dedup', () => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', { onLine: true } as Navigator);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('does not double-prefix Gemini ocrVersion', async () => {
+    const cache = makeCache();
+    const gemini = new MockProvider('Gemini', false);
+    // Override mockResult to return already-prefixed ocrVersion
+    gemini.recognizePage = vi.fn(async () => mockResult('Gemini:gemini-3.5-flash-lite', 'text from Gemini'));
+    const svc = new HybridOcrService({
+      mode: 'auto' as OcrMode,
+      cache,
+      geminiApiKey: 'key',
+      openRouterApiKey: 'key',
+    });
+    (svc as any).providers[0].provider = gemini;
+
+    const input: OCRPageInput = {
+      image: {} as unknown as CanvasImageSource,
+      width: 100,
+      height: 100,
+      languages: ['eng'],
+    };
+    const result = await svc.recognizePage(input);
+    expect(result.ocrVersion).toBe('Gemini:gemini-3.5-flash-lite');
+    expect(result.ocrVersion).not.toBe('Gemini:Gemini:gemini-3.5-flash-lite');
+  });
+
+  it('does not double-prefix PaddleOCR ocrVersion', async () => {
+    const cache = makeCache();
+    const paddle = new MockProvider('PaddleOCR', false);
+    paddle.recognizePage = vi.fn(async () => mockResult('PaddleOCR:paddleocr-onnx-v5-rtl2', 'text from PaddleOCR'));
+    const svc = new HybridOcrService({ mode: 'auto' as OcrMode, cache });
+    const paddleIdx = (svc as any).providers.findIndex((p: any) => p.name === 'PaddleOCR');
+    (svc as any).providers[paddleIdx].provider = paddle;
+
+    const input: OCRPageInput = {
+      image: {} as unknown as CanvasImageSource,
+      width: 100,
+      height: 100,
+      languages: ['eng'],
+    };
+    const result = await svc.recognizePage(input);
+    expect(result.ocrVersion).toBe('PaddleOCR:paddleocr-onnx-v5-rtl2');
+    expect(result.ocrVersion).not.toBe('PaddleOCR:PaddleOCR:paddleocr-onnx-v5-rtl2');
+  });
+});

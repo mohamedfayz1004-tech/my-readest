@@ -51,3 +51,38 @@ describe('OCRCache book stats and clear', () => {
     expect((await cache.getBookCacheStats('book-b')).pages).toBe(1);
   });
 });
+
+describe('OCRCache.set without schemaVersion', () => {
+  it('persists entries passed without schemaVersion and returns them on get', async () => {
+    const cache = new OCRCache();
+    await cache.set('book-a', 1, {
+      result: entry(10).result,
+      pdfBoxes: entry(10).pdfBoxes,
+    });
+    const got = await cache.get('book-a', 1);
+    expect(got).toBeDefined();
+    expect(got!.schemaVersion).toBe(OCR_CACHE_SCHEMA_VERSION);
+    expect(got!.result.words[0]!.text).toBe('x'.repeat(10));
+    expect(got!.pdfBoxes).toHaveLength(1);
+  });
+
+  it('rejects 0-word entries', async () => {
+    const cache = new OCRCache();
+    await cache.set('book-a', 1, {
+      result: { ...entry(10).result, words: [] },
+      pdfBoxes: [],
+      schemaVersion: OCR_CACHE_SCHEMA_VERSION,
+    });
+    expect(await cache.get('book-a', 1)).toBeUndefined();
+  });
+
+  it('rejects entries where pdfBoxes length !== words length', async () => {
+    const cache = new OCRCache();
+    await cache.set('book-a', 1, {
+      result: entry(10).result,
+      pdfBoxes: [], // 0 boxes but 1 word
+      schemaVersion: OCR_CACHE_SCHEMA_VERSION,
+    });
+    expect(await cache.get('book-a', 1)).toBeUndefined();
+  });
+});

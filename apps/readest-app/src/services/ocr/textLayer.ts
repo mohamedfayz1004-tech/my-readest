@@ -66,8 +66,13 @@ export const collectTextItemsFromPage = async (
     if (typeof str !== 'string' || !str.trim()) continue;
     const t = item.transform ?? [1, 0, 0, 1, 0, 0];
     const fontH = Math.hypot(t[2] ?? 0, t[3] ?? 0) || Math.abs(t[3] ?? 1) || 1;
-    const w = Math.max((item.width ?? 0) * scale, 1);
-    const h = Math.max((item.height ?? fontH) * scale, 1);
+    // pdf.js items often report height: 0 or omit width entirely; `??` does not
+    // catch `0`, so guard explicitly and fall back to a font-derived size so
+    // line-band clustering and `arabicLtrRunRatio` stay stable.
+    const rawH = (typeof item.height === 'number' && item.height > 0) ? item.height : fontH;
+    const h = Math.max(rawH * scale, 1);
+    const rawW = (typeof item.width === 'number' && item.width > 0) ? item.width : Math.max(str.length * fontH * 0.5, 1);
+    const w = Math.max(rawW * scale, 1);
     let x: number;
     let yTop: number;
     if (viewport.convertToViewportPoint) {
@@ -140,24 +145,26 @@ export const isMarginaliaLine = (
 const makePara = (
   doc: Document,
   entries: Array<{ word: OCRWord; box: OCRBBox }>,
-  lang: 'ar' | 'en',
   paraIdx: number,
   displayViewport: ViewportLike,
 ): HTMLParagraphElement => {
+  const paraLang = dominantLang(entries.map((e) => e.word));
   const para = doc.createElement('p');
   para.className = 'ocr-paragraph';
   para.dataset['ocrPara'] = String(paraIdx);
-  para.dir = lang === 'ar' ? 'rtl' : 'ltr';
-  para.lang = lang;
+  para.dir = paraLang === 'ar' ? 'rtl' : 'ltr';
+  para.lang = paraLang;
 
   // Full-page containing block: word spans inside use percentages relative
   // to the page. Paragraph itself is invisible — text is for TTS/highlight only.
+  // pointerEvents=none on <p> lets taps/selection pass through to earlier
+  // paragraphs; .ocr-word spans re-enable it for hit-testing.
   para.style.position = 'absolute';
   para.style.inset = '0';
   para.style.margin = '0';
   para.style.padding = '0';
   para.style.userSelect = 'text';
-  para.style.pointerEvents = 'auto';
+  para.style.pointerEvents = 'none';
   para.style.overflow = 'hidden';
   para.style.color = 'transparent';
   para.style.webkitTextFillColor = 'transparent';
@@ -171,12 +178,13 @@ const makePara = (
     span.textContent = entry.word.text + (i < lastIndex ? ' ' : '');
     span.style.position = 'absolute';
     span.style.whiteSpace = 'pre';
+    span.style.pointerEvents = 'auto';
     span.style.left = `${(box.x0 / Math.max(displayViewport.width, 1)) * 100}%`;
     span.style.top = `${(box.y0 / Math.max(displayViewport.height, 1)) * 100}%`;
     span.style.width = `${((box.x1 - box.x0) / Math.max(displayViewport.width, 1)) * 100}%`;
     span.style.height = `${((box.y1 - box.y0) / Math.max(displayViewport.height, 1)) * 100}%`;
-    const spanHeight = Math.max(6, ((box.y1 - box.y0) / Math.max(displayViewport.height, 1)) * 100);
-    span.style.fontSize = `${Math.max(6, spanHeight * 0.9)}px`;
+    const boxH = Math.max(1, box.y1 - box.y0);
+    span.style.fontSize = `${Math.max(1, boxH * 0.92)}px`;
     span.style.lineHeight = '1';
     para.appendChild(span);
   }
@@ -257,7 +265,6 @@ export const buildOCRFragment = (
   const words = outcome.result?.words ?? [];
   if (!words.length || pdfBoxes.length !== words.length) return fragment;
 
-  const lang = dominantLang(words);
   const entries0 = words.map((word, i) => ({ word, box: pdfBoxes[i]! }));
   const ordered =
     outcome.result?.logicalOrder || isLogicalOrderResult(outcome.result?.ocrVersion)
@@ -302,7 +309,7 @@ export const buildOCRFragment = (
   let paraCounter = 0;
   for (const [, paraEntries] of paragraphs) {
     if (!paraEntries.length) continue;
-    const para = makePara(doc, paraEntries, lang, paraCounter, displayViewport);
+    const para = makePara(doc, paraEntries, paraCounter, displayViewport);
     fragment.appendChild(para);
     paraCounter++;
   }

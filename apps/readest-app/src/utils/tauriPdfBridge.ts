@@ -40,18 +40,6 @@ interface RenderedPdfPage {
   height: number;
 }
 
-interface NativePdfTextItem {
-  str: string;
-  x: number; // PDF user-space x (bottom-left origin)
-  y: number; // PDF user-space y (bottom-left origin)
-  width: number;
-  height: number;
-  fontSize: number;
-  fontName: string;
-  dir: 'ltr' | 'rtl';
-  hasEOL: boolean;
-}
-
 export interface NativeParsedPdf {
   partialMd5?: string;
   bookDoc: BookDoc;
@@ -97,28 +85,31 @@ class NativePdfPage implements PdfPageLike {
 
   getViewport(params: { scale: number; rotation: number }): ViewportLike {
     const { scale } = params;
-    this.viewportWidth = this.pageWidth * scale;
-    this.viewportHeight = this.pageHeight * scale;
-    const pageHeightAtScale = this.pageHeight * scale;
+    const safeScale = scale > 0 ? scale : 1;
+    this.viewportWidth = this.pageWidth * safeScale;
+    this.viewportHeight = this.pageHeight * safeScale;
+    const pageHeightAtScale = this.pageHeight * safeScale;
     return {
       width: this.viewportWidth,
       height: this.viewportHeight,
       convertToPdfPoint: (x: number, y: number): number[] => [
-        x / scale,
-        this.pageHeight - y / scale,
+        x / safeScale,
+        this.pageHeight - y / safeScale,
       ],
       convertToViewportPoint: (x: number, y: number): number[] => [
-        x * scale,
-        pageHeightAtScale - y * scale,
+        x * safeScale,
+        pageHeightAtScale - y * safeScale,
       ],
     };
   }
 
-  /** Returns pdf.js-shaped TextContent built from pdfium text items/chars.
-   * Skips empty/whitespace-only strings. Transform maps pdfium bottom-up PDF
-   * user-space into pdf.js transform convention (negative yScale) consistently
-   * with the page viewport; convertToViewportPoint then flips Y to viewport
-   * top-down CSS px. */
+  /** Returns pdf.js-shaped TextContent with no items.
+   * The native pdfium bridge exposes metadata/rendering only; it does not
+   * expose a `get_pdf_page_text` command (and never will). Real reader
+   * text-layer profiling runs through foliate-js/pdf.js inside the reader
+   * iframe, so this bridge reports an empty text layer and lets
+   * `scannedPage.ts` classify pages cleanly without DOM race conditions.
+   */
   async getTextContent(): Promise<{
     items: Array<{
       str: string;
@@ -131,34 +122,7 @@ class NativePdfPage implements PdfPageLike {
     }>;
     styles: {};
   }> {
-    if (this.viewportWidth === 0 || this.viewportHeight === 0) {
-      return { items: [], styles: {} };
-    }
-    const scale = this.viewportWidth / this.pageWidth;
-    const raw = await invoke<NativePdfTextItem[]>('get_pdf_page_text', {
-      filePath: this.filePath,
-      pageNumber: this.pageNumber,
-      scale,
-    });
-    const items = raw
-      .filter((item) => item.str.trim().length > 0)
-      .map((item) => ({
-        str: item.str,
-        dir: item.dir,
-        width: item.width * scale,
-        height: item.height * scale,
-        transform: [
-          item.fontSize * scale,
-          0,
-          0,
-          -item.fontSize * scale,
-          item.x * scale,
-          item.y * scale,
-        ],
-        fontName: item.fontName,
-        hasEOL: item.hasEOL,
-      }));
-    return { items, styles: {} };
+    return { items: [], styles: {} };
   }
 
   render(params: { canvasContext: CanvasRenderingContext2D; viewport: ViewportLike }): {

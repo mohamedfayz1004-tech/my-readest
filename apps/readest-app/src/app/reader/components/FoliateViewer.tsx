@@ -48,7 +48,7 @@ import { findContentAtPoint } from '../utils/crossDocSelection';
 import { HybridOcrService } from '@/services/ocr/HybridOcrService';
 import { OCRCache, OCR_CACHE_SCHEMA_VERSION } from '@/services/ocr/indexedDBCache';
 import { OCRQueue } from '@/services/ocr/OCRQueue';
-import { collectTextItemsFromPage, injectOCRSpans } from '@/services/ocr/textLayer';
+import { collectTextItemsFromPage, injectOCRSpans, clearOCRSpans } from '@/services/ocr/textLayer';
 import {
   OcrEngineName,
   extractOcrEngine,
@@ -491,6 +491,9 @@ const FoliateViewer: React.FC<{
     // The foliate `BookDoc` (this `book`) is NOT a PDFDocumentProxy, so it must
     // never be passed as OCR's `doc`. Capture once; stable for the book.
     const pdfDoc = book.getPDFDoc?.();
+    // Reset native-page usability cache for each new book/doc.
+    usableNativePagesRef.current.clear();
+    activePdfDocRef.current = null;
     let current = new AbortController();
     let ocrPages = 0;
     let ocrWords = 0;
@@ -506,6 +509,40 @@ const FoliateViewer: React.FC<{
         : ['latin'];
     const scriptsFor = (): ('arabic' | 'latin')[] =>
       ocrLangOverride ? [ocrLangOverride] : expectedScripts;
+
+    // Shared native-page usability check: returns true when the native text
+    // layer is classified 'usable' (clean digital PDF — skip OCR entirely).
+    // Results are memoized in `usableNativePagesRef`.
+    const isUsableNativePage0 = async (index0: number): Promise<boolean> => {
+      if (usableNativePagesRef.current.has(index0)) return true;
+      try {
+        const page = (await book.getPDFPage!(index0)) as {
+          getViewport: (p: {
+            scale: number;
+            rotation: number;
+          }) => import('@/services/ocr/ocrGeometry').ViewportLike;
+          getTextContent?: () => Promise<{
+            items: Array<{ str: string; transform?: number[]; width?: number; height?: number }>;
+          }>;
+        };
+        const vp = page.getViewport({ scale: 1, rotation: 0 });
+        const items = await collectTextItemsFromPage(page as never, vp as never);
+        if (!items.length) return false;
+        const prof = profileTextLayer({
+          items,
+          pageArea: { width: vp.width, height: vp.height },
+          inkRatio: 0,
+          expectedScripts: scriptsFor(),
+        });
+        if (prof.class === 'usable') {
+          usableNativePagesRef.current.add(index0);
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
+      }
+    };
 
     const render = async (sectionIndex: number, doc: Document, signal: AbortSignal) => {
       const page = (await book.getPDFPage!(sectionIndex)) as {
@@ -523,28 +560,8 @@ const FoliateViewer: React.FC<{
       }
       // TASK C: profileNativePage — check native text layer BEFORE any canvas
       // render or overlay. If clean digital text is usable, skip OCR entirely.
-      const nativeViewport = page.getViewport({ scale: 1, rotation: 0 });
-      const nativeContent = await page.getTextContent();
-      const nativeItems = (nativeContent.items ?? [])
-        .filter((item: any) => typeof item.str === 'string' && item.str.trim())
-        .map((item: any) => ({
-          str: item.str,
-          x: item.transform?.[4] ?? 0,
-          y: nativeViewport.height - ((item.transform?.[5] ?? 0) + (item.height ?? 10)),
-          width: item.width ?? 10,
-          height: item.height ?? 10,
-        }));
-      if (nativeItems.length) {
-        const nativeProfile = profileTextLayer({
-          items: nativeItems,
-          pageArea: { width: nativeViewport.width, height: nativeViewport.height },
-          inkRatio: 0,
-          expectedScripts: scriptsFor(),
-        });
-        if (nativeProfile.class === 'usable') {
-          usableNativePagesRef.current.add(sectionIndex);
-          return null; // clean digital PDF — no OCR, no overlay, no canvas render
-        }
+      if (await isUsableNativePage0(sectionIndex)) {
+        return null; // clean digital PDF — no OCR, no overlay, no canvas render
       }
       const viewport = page.getViewport({ scale: 1, rotation: 0 });
       const textItems = await collectTextItemsFromPage(page, viewport);
@@ -631,11 +648,15 @@ const FoliateViewer: React.FC<{
       await cache.clearBookCache(bookKey);
       ocrPages = 0;
       ocrWords = 0;
+      usableNativePagesRef.current.clear();
+      try {
+        if (activePdfDocRef.current) clearOCRSpans(activePdfDocRef.current);
+      } catch {}
       setCapsuleStatus({
         text: 'OCR cache cleared',
         error: false,
         progress: 0,
-        engine: undefined,
+        engine: extractOcrEngine(provider.getLastEngine?.() ?? undefined) ?? undefined,
         fallbackReason: provider.getLastFallbackReason?.() ?? undefined,
       });
     };
@@ -645,7 +666,7 @@ const FoliateViewer: React.FC<{
         text: 'OCR paused (sleep timer)',
         error: false,
         progress: 0,
-        engine: undefined,
+        engine: extractOcrEngine(provider.getLastEngine?.() ?? undefined) ?? undefined,
         fallbackReason: provider.getLastFallbackReason?.() ?? undefined,
       });
     };
@@ -686,6 +707,9 @@ const FoliateViewer: React.FC<{
       activePdfDocRef.current = doc;
       if (ocrReadyTimer.current) clearTimeout(ocrReadyTimer.current);
 
+      // Never deadlock a previous TTS awaiter on page change / abort.
+      pagePReadyResolver.current?.();
+
       const force = opts?.force ?? false;
       const pageNumber = sectionIndex + 1;
       const totalPages = bookData?.bookDoc?.sections?.length ?? 0;
@@ -701,10 +725,71 @@ const FoliateViewer: React.FC<{
       startNowRef.current = null;
       setStartNowEnabled(false);
 
+      // Shared completion logic for page P (defined early so the
+      // pendingPages === 0 fast path can use it).
+      const completePageP = async (): Promise<boolean> => {
+        // Guard against superseded/aborted calls: an old page's
+        // pagePReady.then(...) must not overwrite the NEW page's capsule state.
+        if (signal.aborted) return false;
+
+        const entry = await cache.get(bookKey, pageNumber);
+        if (signal.aborted) return false;
+        if (await isUsableNativePage0(sectionIndex)) {
+          if (signal.aborted) return false;
+          if (!entry) {
+            setCapsuleStatus(null);
+            return false;
+          }
+        }
+        if (entry) {
+          const layer = doc.querySelector('.textLayer');
+          const hasOCRWord =
+            !!layer &&
+            layer.getAttribute('data-ocr-layer') === 'true' &&
+            layer.querySelector('.ocr-word') !== null;
+          if (!hasOCRWord) {
+            const page = (await book.getPDFPage!(sectionIndex)) as {
+              getViewport: (p: {
+                scale: number;
+                rotation: number;
+              }) => import('@/services/ocr/ocrGeometry').ViewportLike;
+            };
+            if (signal.aborted) return false;
+            const vp =
+              (doc as { __ocrDisplayViewport?: import('@/services/ocr/ocrGeometry').ViewportLike })
+                .__ocrDisplayViewport ?? page.getViewport({ scale: 1, rotation: 0 });
+            if (signal.aborted) return false;
+            injectOCRSpans(
+              doc,
+              { source: 'ocr', profile: { class: 'empty' } as never, result: entry.result },
+              entry.pdfBoxes,
+              vp,
+              marginaliaOptionsFor(entry.result?.ocrVersion),
+            );
+          }
+          setCapsuleStatus({
+            text: 'Ready',
+            error: false,
+            progress: 100,
+            engine: resolveBookEngine(entry.result) ?? undefined,
+            fallbackReason: undefined,
+          });
+          setCapsuleOpen(false);
+          return (
+            !!layer &&
+            layer.getAttribute('data-ocr-layer') === 'true' &&
+            layer.querySelector('.ocr-word') !== null
+          );
+        }
+        // OCR failed / empty: keep error status, return false so TTS falls back.
+        return false;
+      };
+
       // Fast path: page P already cached → inject immediately, 0ms delay.
       // (force: true bypasses cache and re-runs OCR)
       if (!force) {
         const cached = await cache.get(bookKey, pageNumber);
+        if (signal.aborted) return false;
         if (cached) {
           setCapsuleStatus({
             text: 'Ready',
@@ -720,9 +805,11 @@ const FoliateViewer: React.FC<{
               rotation: number;
             }) => import('@/services/ocr/ocrGeometry').ViewportLike;
           };
+          if (signal.aborted) return false;
           const vp =
             (doc as { __ocrDisplayViewport?: import('@/services/ocr/ocrGeometry').ViewportLike })
               .__ocrDisplayViewport ?? page.getViewport({ scale: 1, rotation: 0 });
+          if (signal.aborted) return false;
           return injectOCRSpans(
             doc,
             { source: 'ocr', profile: { class: 'empty' } as never, result: cached.result },
@@ -733,26 +820,51 @@ const FoliateViewer: React.FC<{
         }
 
         // Fast path: clean native text layer → no OCR, no overlay, no canvas.
-        if (usableNativePagesRef.current.has(sectionIndex)) {
-          setCapsuleStatus({
-            text: 'Ready',
-            error: false,
-            progress: 100,
-            engine: undefined,
-            fallbackReason: undefined,
-          });
+        if (await isUsableNativePage0(sectionIndex)) {
+          if (signal.aborted) return false;
+          setCapsuleStatus(null);
           setCapsuleOpen(false);
           return false;
         }
       } else {
-        // force: true — delete cache entry before scanning.
+        // force: true — drop native-page memo, delete cache, clear injected spans.
+        usableNativePagesRef.current.delete(sectionIndex);
         await cache.delete(bookKey, pageNumber);
+        try {
+          clearOCRSpans(doc);
+        } catch {}
       }
 
-      // Count how many pages in the sliding window are already cached.
+      // force: true on a natively-usable page deadlocks — page P gets skipped
+      // in the queue loop, so nobody ever resolves pagePReady.
+      if (force && (await isUsableNativePage0(sectionIndex))) {
+        if (signal.aborted) return false;
+        setCapsuleStatus(null);
+        setCapsuleOpen(false);
+        return false;
+      }
+
+      // Single-pass window scan.
+      const pendingPages: number[] = [];
       let cachedInWindow = 0;
       for (let p = start; p <= end; p++) {
-        if (await cache.get(bookKey, p)) cachedInWindow++;
+        const idx0 = p - 1;
+        if (await cache.get(bookKey, p)) {
+          cachedInWindow++;
+          continue;
+        }
+        if (await isUsableNativePage0(idx0)) {
+          cachedInWindow++;
+          continue;
+        }
+        pendingPages.push(p);
+      }
+      if (signal.aborted) return false;
+
+      // If nothing is pending, resolve page P immediately (native pages count
+      // as already satisfied).
+      if (pendingPages.length === 0) {
+        return completePageP();
       }
 
       const showOverlay = cachedInWindow < minReady;
@@ -766,79 +878,113 @@ const FoliateViewer: React.FC<{
         });
       }
 
+      const needed = pendingPages.length;
+
       // Resolves when page P has been OCR'd and its spans injected into `doc`.
       const pagePReady = new Promise<void>((resolve) => {
         pagePReadyResolver.current = resolve;
       });
 
-      // Queue uncached pages in the window at high priority (skipping cached).
+      // Queue uncached pages in the window at high priority (skipping cached/native).
       // Page P uses priority 0 (immediate); the rest use priority 1 (preload).
-      for (let p = start; p <= end; p++) {
-        if (await cache.get(bookKey, p)) continue;
+      for (const p of pendingPages) {
         const isPageP = p === pageNumber;
         queueRef.current!.add({
           id: `window-${p}`,
           priority: isPageP ? 0 : 1,
           run: async () => {
-            // Double-check: may have been filled by another task.
-            if (await cache.get(bookKey, p)) return;
+            let pagePFailed = false;
+            // If already cached from another task, skip OCR work but still
+            // fall through to shared settle logic (page P will inject from cache).
+            const cachedAgain = await cache.get(bookKey, p);
             try {
-              if (isPageP) {
-                // Page P: render into the current doc and inject spans.
-                const result = await render(sectionIndex, doc, signal);
-                if (result?.ok) {
-                  setPreparingWindow((prev) =>
-                    prev ? { ...prev, engine: result.engine ?? undefined } : prev,
-                  );
+              if (!cachedAgain) {
+                if (isPageP) {
+                  // Page P: render into the current doc and inject spans.
+                  const result = await render(sectionIndex, doc, signal);
+                  if (signal.aborted) return;
+                  if (result?.ok) {
+                    setPreparingWindow((prev) =>
+                      prev ? { ...prev, engine: result.engine ?? undefined } : prev,
+                    );
+                  } else if (!signal.aborted) {
+                    pagePFailed = true;
+                    setCapsuleStatus({
+                      text:
+                        result?.outcome?.error ?? 'OCR failed: no text recognized',
+                      error: true,
+                      progress: 0,
+                      engine:
+                        result?.engine ??
+                        (extractOcrEngine(provider.getLastEngine?.() ?? undefined) ?? undefined),
+                      fallbackReason:
+                        result?.fallbackReason ??
+                        (provider.getLastFallbackReason?.() ?? undefined),
+                    });
+                    setPreparingWindow(null);
+                  }
+                } else {
+                  // Other pages: cache only, no doc injection.
+                  await recognizePDFPage({
+                    doc: pdfDoc as never,
+                    pageNumber: p,
+                    textItems: [],
+                    expectedScripts: scriptsFor(),
+                    provider,
+                    signal: new AbortController().signal,
+                    cache,
+                    bookHash: bookKey,
+                  });
+                  if (signal.aborted) return;
                 }
-              } else {
-                // Other pages: cache only, no doc injection.
-                await recognizePDFPage({
-                  doc: pdfDoc as never,
-                  pageNumber: p,
-                  textItems: [],
-                  expectedScripts: scriptsFor(),
-                  provider,
-                  signal: new AbortController().signal,
-                  cache: {
-                    get: async (_bookHash: string, _page: number) => {
-                      return cache.get(_bookHash, _page);
-                    },
-                    set: async (_bookHash: string, _page: number, value: unknown) => {
-                      await cache.set(
-                        _bookHash,
-                        _page,
-                        value as unknown as Parameters<typeof cache.set>[2],
-                      );
-                    },
-                  } as any,
-                  bookHash: bookKey,
-                });
               }
 
+              if (isPageP) {
+                if (!pagePFailed) setStartNowEnabled(true);
+                if (!showOverlay || pagePFailed) pagePReadyResolver.current?.();
+              }
+            } catch (err) {
+              if (!signal.aborted && !(err instanceof DOMException && err.name === 'AbortError')) {
+                if (isPageP) {
+                  pagePFailed = true;
+                  setCapsuleStatus({
+                    text:
+                      err instanceof Error ? err.message : String(err),
+                    error: true,
+                    progress: 0,
+                    engine:
+                      extractOcrEngine(provider.getLastEngine?.() ?? undefined) ?? undefined,
+                    fallbackReason: provider.getLastFallbackReason?.() ?? undefined,
+                  });
+                } else {
+                  console.warn(
+                    `Background page ${p} OCR failed:`,
+                    err instanceof Error ? err.message : String(err),
+                  );
+                }
+              } else if (isPageP) {
+                pagePReadyResolver.current?.();
+              }
+            } finally {
+              if (signal.aborted) {
+                if (isPageP) pagePReadyResolver.current?.();
+                return;
+              }
               preparingReadyPages.current.add(p);
               setPreparingWindow((prev) =>
                 prev ? { ...prev, readyCount: preparingReadyPages.current.size } : prev,
               );
-
-              // Page P ready → enable Start Now (if overlay is showing).
               if (isPageP) {
-                setStartNowEnabled(true);
-                // Resolve immediately if no overlay (enough of window cached).
-                if (!showOverlay) pagePReadyResolver.current?.();
+                if (!pagePFailed) setStartNowEnabled(true);
+                if (!showOverlay || pagePFailed) pagePReadyResolver.current?.();
               }
-
-              // Window complete → close overlay, auto-start reading, continue preloading.
-              const needed = windowSize - cachedInWindow;
               if (preparingReadyPages.current.size >= needed) {
                 setPreparingWindow(null);
                 setStartNowEnabled(false);
-                preparingReadyPages.current.clear();
                 preload(end);
-                // Auto-resolve page P promise so reading begins.
-                if (showOverlay) pagePReadyResolver.current?.();
+                if (showOverlay || pagePFailed) pagePReadyResolver.current?.();
               }
-            } catch {}
+            }
           },
         });
       }
@@ -849,27 +995,16 @@ const FoliateViewer: React.FC<{
           setStartNowEnabled(false);
           pagePReadyResolver.current?.();
         };
-        return pagePReady.then(async () => {
-          const entry = await cache.get(bookKey, pageNumber);
-          setCapsuleStatus({
-            text: 'Ready',
-            error: false,
-            progress: 100,
-            engine: entry ? (resolveBookEngine(entry.result) ?? undefined) : undefined,
-            fallbackReason: undefined,
-          });
-          setCapsuleOpen(false);
-          return true;
-        });
+        return pagePReady.then(async () => completePageP());
       }
 
       // Page P not cached but enough of the window is cached: wait for page P only.
-      return pagePReady.then(() => true);
+      return pagePReady.then(async () => completePageP());
     };
     const total = bookData?.bookDoc?.sections?.length ?? 0;
     book.ocrStartBook = async () => {
       for (let page = 1; page <= total; page++) {
-        if (usableNativePagesRef.current.has(page - 1)) continue;
+        if (await isUsableNativePage0(page - 1)) continue;
         queue.add({
           id: `book-${page}`,
           priority: 2,
@@ -878,7 +1013,7 @@ const FoliateViewer: React.FC<{
               text: `Book OCR: ${page}/${total}`,
               error: false,
               progress: Math.round((page / Math.max(total, 1)) * 100),
-              engine: undefined,
+              engine: extractOcrEngine(provider.getLastEngine?.() ?? undefined) ?? undefined,
             });
             await new Promise((r) => setTimeout(r, 200));
             if (await cache.get(bookKey, page)) return;
@@ -890,6 +1025,8 @@ const FoliateViewer: React.FC<{
                 expectedScripts: scriptsFor(),
                 provider,
                 signal: new AbortController().signal,
+                cache,
+                bookHash: bookKey,
               });
             } catch {}
           },
@@ -1376,8 +1513,9 @@ const FoliateViewer: React.FC<{
             (current) => current ?? { text: 'Scanned page — tap Scan', error: false, progress: 0 },
           );
         } else if (hasNativeText || hasOcrLayer) {
-          // Clear capsule status on usable native pages or OCR'd pages.
-          if (!capsuleStatus?.error) setCapsuleStatus(null);
+          // Clear capsule status on usable native pages or OCR'd pages, but never
+          // wipe an active scan or an error state.
+          setCapsuleStatus((cur) => (cur && (cur.error || cur.progress < 100) ? cur : null));
         }
       }
       applyEinkModeAttribute(detail.doc, viewSettings.isEink || false);
