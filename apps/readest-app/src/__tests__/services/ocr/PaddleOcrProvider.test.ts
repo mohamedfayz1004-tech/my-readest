@@ -187,35 +187,54 @@ describe('PaddleOcrProvider.preprocessRec', () => {
     const srcH = 48;
     const dstW = 320;
 
-    const h = 48;
+    const h = srcH;
     const w = dstW;
+    const resizedDstW = srcW; // scale = h / srcH = 1
 
     const out = preprocessRec(new Uint8ClampedArray(srcW * srcH * 4), srcW, srcH, dstW);
 
     expect(out.length).toBe(1 * 3 * h * w);
 
-    // Every value must be finite.
-    for (let i = 0; i < out.length; i++) {
-      expect(Number.isFinite(out[i]!)).toBe(true);
+    // Count violations over ALL 1*3*h*w values instead of per-element expect().
+    const grayNorm = (128 / 255 - 0.5) / 0.5;
+    const hw = h * w;
+    let nonFiniteCount = 0;
+    let padMismatchCount = 0;
+    let unpadMismatchCount = 0;
+    for (let i = 0; i < 3 * hw; i++) {
+      if (!Number.isFinite(out[i]!)) nonFiniteCount++;
+    }
+    for (let y = 0; y < h; y++) {
+      const base = y * w;
+      for (let x = 0; x < w; x++) {
+        const idx = base + x;
+        const v0 = out[idx]!;
+        const v1 = out[idx + hw]!;
+        const v2 = out[idx + 2 * hw]!;
+        if (x >= resizedDstW) {
+          if (v0 !== 1) padMismatchCount++;
+          if (v1 !== 1) padMismatchCount++;
+          if (v2 !== 1) padMismatchCount++;
+        } else {
+          if (Math.abs(v0 - grayNorm) > 1e-4) unpadMismatchCount++;
+          if (Math.abs(v1 - grayNorm) > 1e-4) unpadMismatchCount++;
+          if (Math.abs(v2 - grayNorm) > 1e-4) unpadMismatchCount++;
+        }
+      }
     }
 
-    // Non-padded columns (x < 96): gray=128 → normVal = (128/255 - 0.5) / 0.5 ≈ 0.0039
-    const grayNorm = (128 / 255 - 0.5) / 0.5;
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < 96; x++) {
-        const idx = y * w + x;
-        expect(out[idx]!).toBeCloseTo(grayNorm, 4);
-        expect(out[idx + h * w]!).toBeCloseTo(grayNorm, 4);
-        expect(out[idx + 2 * h * w]!).toBeCloseTo(grayNorm, 4);
-      }
-      // Padded columns (x >= 96): white → normVal = 1
-      for (let x = 96; x < w; x++) {
-        const idx = y * w + x;
-        expect(out[idx]!).toBe(1);
-        expect(out[idx + h * w]!).toBe(1);
-        expect(out[idx + 2 * h * w]!).toBe(1);
-      }
-    }
+    expect(nonFiniteCount).toBe(0);
+    expect(padMismatchCount).toBe(0);
+    expect(unpadMismatchCount).toBe(0);
+
+    // Spot checks.
+    expect(out[0]!).toBeCloseTo(grayNorm, 4);
+    expect(out[hw]!).toBeCloseTo(grayNorm, 4);
+    expect(out[2 * hw]!).toBeCloseTo(grayNorm, 4);
+    const padIdx = 0 * w + resizedDstW;
+    expect(out[padIdx]!).toBe(1);
+    expect(out[padIdx + hw]!).toBe(1);
+    expect(out[padIdx + 2 * hw]!).toBe(1);
   });
 });
 

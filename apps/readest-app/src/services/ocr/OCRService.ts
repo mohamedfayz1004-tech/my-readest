@@ -47,6 +47,8 @@ export interface RecognizePageParams {
     set(bookHash: string, page: number, value: unknown): Promise<void>;
   };
   bookHash?: string;
+  /** When true, skip the offline PaddleOCR tier entirely. */
+  onlineOnly?: boolean;
 }
 
 export interface RecognizePDFPageParams extends Omit<RecognizePageParams, 'cache'> {
@@ -148,6 +150,7 @@ export const recognizePage = async (params: RecognizePageParams): Promise<OCRPag
         signal: params.signal,
         bookHash: params.bookHash,
         pageNumber: params.pageNumber,
+        onlineOnly: params.onlineOnly,
       },
       params.onProgress,
     );
@@ -288,6 +291,7 @@ export const recognizePDFPage = async (
           signal: params.signal,
           bookHash: params.bookHash,
           pageNumber: params.pageNumber,
+          onlineOnly: params.onlineOnly,
         },
         params.onProgress,
       );

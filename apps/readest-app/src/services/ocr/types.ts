@@ -91,6 +91,8 @@ export interface OCRPageInput {
   bookHash?: string;
   /** Page number for IndexedDB cache lookup. */
   pageNumber?: number;
+  /** When true, skip the offline PaddleOCR tier entirely. */
+  onlineOnly?: boolean;
 }
 
 export interface OCRProvider {

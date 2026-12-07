@@ -96,6 +96,14 @@ describe('parseOnlineJsonBlocks', () => {
     expect(blocks[0]!.box).toEqual([0, 0, 10, 10]);
     expect(blocks[1]!.box).toEqual([10, 10, 20, 20]);
   });
+
+  it('accepts top-level { "text": "..." } object (plain-text fallback)', () => {
+    const raw = JSON.stringify({ text: 'سطر أول\nسطر ثاني' });
+    const blocks = parseOnlineJsonBlocks(raw);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]!.text).toBe('سطر أول\nسطر ثاني');
+    expect(blocks[0]!.box).toBeNull();
+  });
 });
 
 describe('detectTokenScript', () => {

@@ -3,19 +3,19 @@
 // Calls https://openrouter.ai/api/v1/chat/completions with the page PNG as a
 // base64 data:image/png in an OpenAI-compatible image_url content block. Falls
 // through on 401/429/5xx/network errors, recording a 5-minute cooldown on 429.
+//
+// Default max_tokens: 2048. On HTTP 402 with "can only afford N", retries ONCE
+// with max_tokens = min(2048, max(512, N - 128)).
 
-import type {
-  OCRPageInput,
-  OCRPageResult,
-  OCRProgress,
-  OCRProvider,
-} from './types';
+import type { OCRPageInput, OCRPageResult, OCRProgress, OCRProvider } from './types';
 import { buildOnlineOcrPrompt } from './onlineOcrPrompt';
 import { parseOnlineJsonBlocks, buildOnlinePageResult } from './onlineBlocks';
 
 const OPENROUTER_API_BASE = 'https://openrouter.ai/api/v1';
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 const REQUEST_TIMEOUT_MS = 60_000;
+const DEFAULT_MAX_TOKENS = 2048;
+const MIN_RETRY_MAX_TOKENS = 512;
 
 interface CooldownRecord {
   until: number;
@@ -75,88 +75,115 @@ export class OpenRouterOcrProvider implements OCRProvider {
 
     onProgress?.({ id: 'openrouter', status: 'recognizing text', progress: 0 });
 
-    const controller = new AbortController();
-    let timedOut = false;
-    const timeoutId = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, REQUEST_TIMEOUT_MS);
-    const onExternalAbort = () => controller.abort();
-    input.signal?.addEventListener('abort', onExternalAbort, { once: true });
+    let attempt = 0;
+    let maxTokens = DEFAULT_MAX_TOKENS;
 
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-          'HTTP-Referer': 'https://winner-reader.app',
-          'X-Title': 'Winner Reader',
-        },
-        body: JSON.stringify({
-          model,
-          messages: [
-            {
-              role: 'user',
-              content: [
-                { type: 'text', text: prompt },
-                { type: 'image_url', image_url: { url: `data:image/png;base64,${imageData}` } },
-              ],
-            },
-          ],
-          temperature: 0,
-          max_tokens: 8192,
-        }),
-        signal: controller.signal,
-      });
+    while (true) {
+      attempt++;
+      const controller = new AbortController();
+      let timedOut = false;
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, REQUEST_TIMEOUT_MS);
+      const onExternalAbort = () => controller.abort();
+      input.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
-      clearTimeout(timeoutId);
-      input.signal?.removeEventListener('abort', onExternalAbort);
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+            'HTTP-Referer': 'https://winner-reader.app',
+            'X-Title': 'Winner Reader',
+          },
+          body: JSON.stringify({
+            model,
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: prompt },
+                  { type: 'image_url', image_url: { url: `data:image/png;base64,${imageData}` } },
+                ],
+              },
+            ],
+            temperature: 0,
+            max_tokens: maxTokens,
+          }),
+          signal: controller.signal,
+        });
 
-      if (response.status === 429) {
-        this.recordCooldown(model);
-        throw new Error('OpenRouter rate limited (429)');
-      }
-      if (response.status === 401 || response.status === 403) {
-        this.clearCooldown(model);
-        throw new Error(`OpenRouter unauthorized/forbidden (${response.status}) — check API key`);
-      }
-      if (!response.ok) {
-        const body = await response.text();
-        let detail = body;
-        try {
-          const json = JSON.parse(body);
-          detail = JSON.stringify(json, null, 2);
-        } catch {
-          // not JSON, use raw body
+        clearTimeout(timeoutId);
+        input.signal?.removeEventListener('abort', onExternalAbort);
+
+        if (response.status === 429) {
+          this.recordCooldown(model);
+          throw new Error('OpenRouter rate limited (429)');
         }
-        throw new Error(`OpenRouter error (${response.status}): ${detail}`);
-      }
+        if (response.status === 401 || response.status === 403) {
+          this.clearCooldown(model);
+          throw new Error(`OpenRouter unauthorized/forbidden (${response.status}) — check API key`);
+        }
+        if (response.status === 402) {
+          const bodyText = await response.text();
+          // Extract ALL "can only afford N" numbers from the response
+          const affordMatches = bodyText.match(/can only afford\s+(\d+)/gi);
+          let afford: number | null = null;
+          if (affordMatches) {
+            const nums = affordMatches.map((m) => parseInt(m.match(/\d+/)![0]!, 10));
+            afford = Math.min(...nums);
+          }
+          this.clearCooldown(model);
+          // Retry once if attempt 1 and afford >= 640
+          if (attempt === 1 && afford !== null && afford >= 640 && !input.signal?.aborted) {
+            maxTokens = Math.max(MIN_RETRY_MAX_TOKENS, Math.min(DEFAULT_MAX_TOKENS, afford - 128));
+            continue;
+          }
+          // Unrecoverable 402
+          const affordStr = afford !== null ? ` ~${afford} tokens` : '';
+          throw new Error(`OpenRouter 402: insufficient credits (afford${affordStr})`);
+        }
+        if (!response.ok) {
+          let shortMsg = response.statusText;
+          try {
+            const json = await response.json();
+            const msg = json?.error?.message;
+            if (msg) {
+              shortMsg = String(msg).split('\n')[0]!.slice(0, 160);
+            }
+          } catch {
+            // use statusText
+          }
+          throw new Error(`OpenRouter error (${response.status}): ${shortMsg}`);
+        }
 
-      const data = await response.json();
-      const text = data.choices?.[0]?.message?.content ?? '';
+        const data = await response.json();
+        const text = data.choices?.[0]?.message?.content ?? '';
 
-      onProgress?.({ id: 'openrouter', status: 'done', progress: 100 });
+        onProgress?.({ id: 'openrouter', status: 'done', progress: 100 });
 
-      const blocks = parseOnlineJsonBlocks(text);
-      return buildOnlinePageResult({
-        blocks,
-        languages: input.languages ?? ['eng'],
-        width: input.width,
-        height: input.height,
-        forcePermille: false, // OpenRouter/Groq/Mistral: auto-detect coordinate space
-        ocrVersion: `${this.config.providerName ?? 'OpenRouter'}:${model}`,
-      });
-    } catch (error) {
-      clearTimeout(timeoutId);
-      input.signal?.removeEventListener('abort', onExternalAbort);
-      if (input.signal?.aborted) {
-        throw new DOMException('OCR cancelled', 'AbortError');
+        const blocks = parseOnlineJsonBlocks(text);
+        return buildOnlinePageResult({
+          blocks,
+          languages: input.languages ?? ['eng'],
+          width: input.width,
+          height: input.height,
+          forcePermille: false, // OpenRouter/Groq/Mistral: auto-detect coordinate space
+          ocrVersion: `${this.config.providerName ?? 'OpenRouter'}:${model}`,
+        });
+      } catch (error) {
+        clearTimeout(timeoutId);
+        input.signal?.removeEventListener('abort', onExternalAbort);
+        if (input.signal?.aborted) {
+          throw new DOMException('OCR cancelled', 'AbortError');
+        }
+        if (timedOut) {
+          throw new Error('OpenRouter request timed out');
+        }
+        throw error;
       }
-      if (timedOut) {
-        throw new Error('OpenRouter request timed out');
-      }
-      throw error;
     }
   }
 

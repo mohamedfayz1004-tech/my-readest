@@ -5,6 +5,7 @@ import {
   type HybridOcrConfig,
   type OcrMode,
   type OnlineProviderName,
+  summarizeOcrError,
 } from '@/services/ocr/HybridOcrService';
 import { OCRCache, OCR_CACHE_SCHEMA_VERSION } from '@/services/ocr/indexedDBCache';
 import type { OCRBBox, OCRPageInput, OCRPageResult, OCRProgress } from '@/services/ocr/types';
@@ -464,5 +465,143 @@ describe('HybridOcrService ocrVersion prefix dedup', () => {
     const result = await svc.recognizePage(input);
     expect(result.ocrVersion).toBe('PaddleOCR:paddleocr-onnx-v5-rtl2');
     expect(result.ocrVersion).not.toBe('PaddleOCR:PaddleOCR:paddleocr-onnx-v5-rtl2');
+  });
+});
+
+describe('HybridOcrService onlineOnly flag', () => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', { onLine: true } as Navigator);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('onlineOnly: true never calls PaddleOCR tier when online tier fails', async () => {
+    const cache = makeCache();
+    const gemini = new MockProvider('Gemini', true);
+    const paddle = new MockProvider('PaddleOCR', false);
+    const svc = new HybridOcrService({ mode: 'auto' as OcrMode, cache, geminiApiKey: 'key' });
+    (svc as any).providers[0].provider = gemini;
+    const paddleIdx = (svc as any).providers.findIndex((p: any) => p.name === 'PaddleOCR');
+    (svc as any).providers[paddleIdx].provider = paddle;
+
+    const input: OCRPageInput = {
+      image: {} as unknown as CanvasImageSource,
+      width: 100,
+      height: 100,
+      languages: ['eng'],
+      onlineOnly: true,
+    };
+    await expect(svc.recognizePage(input)).rejects.toThrow('OCR failed');
+    expect(gemini.recognizePage).toHaveBeenCalled();
+    expect(paddle.recognizePage).not.toHaveBeenCalled();
+  });
+
+  it('onlineOnly: true does not add PaddleOCR to tried list', async () => {
+    const cache = makeCache();
+    const gemini = new MockProvider('Gemini', true);
+    const svc = new HybridOcrService({ mode: 'auto' as OcrMode, cache, geminiApiKey: 'key' });
+    (svc as any).providers[0].provider = gemini;
+
+    const input: OCRPageInput = {
+      image: {} as unknown as CanvasImageSource,
+      width: 100,
+      height: 100,
+      languages: ['eng'],
+      onlineOnly: true,
+    };
+    await expect(svc.recognizePage(input)).rejects.toThrow('OCR failed');
+    expect(svc.getLastFallbackReason()).not.toContain('PaddleOCR');
+  });
+});
+
+describe('HybridOcrService summarizeOcrError', () => {
+  it('turns 402 JSON blob into <=180 single-line chars containing 3826', () => {
+    const raw = `{"error":{"message":"can only afford 3826 credits, but you requested up to 8192 tokens","previous_errors":[{"message":"can only afford 5102 credits"}],"user_id":"user-12345","key":"sk-secret-key"}}`;
+    const summary = summarizeOcrError(raw);
+    expect(summary.length).toBeLessThanOrEqual(180);
+    expect(summary).toContain('3826');
+    expect(summary).not.toContain('previous_errors');
+    expect(summary).not.toContain('user_id');
+    expect(summary).not.toContain('sk-secret');
+    expect(summary).not.toMatch(/\n/);
+  });
+
+  it('redacts API keys and user_id', () => {
+    const raw = `error: key=sk-very-secret-key-value, user_id="user-abc123"`;
+    const summary = summarizeOcrError(raw);
+    expect(summary).toContain('key=<redacted>');
+    expect(summary).toContain('"user_id":"<redacted>"');
+    expect(summary).not.toContain('sk-very-secret');
+    expect(summary).not.toContain('user-abc123');
+  });
+
+  it('caps long messages at 180 chars with …', () => {
+    const raw = 'x'.repeat(500);
+    const summary = summarizeOcrError(raw);
+    expect(summary.length).toBeLessThanOrEqual(180);
+    expect(summary.endsWith('…')).toBe(true);
+  });
+});
+
+describe('HybridOcrService getLastRawError', () => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', { onLine: true } as Navigator);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('stores raw error chain on final failure', async () => {
+    const cache = makeCache();
+    const gemini = new MockProvider('Gemini', true);
+    const paddle = new MockProvider('PaddleOCR', true);
+    const svc = new HybridOcrService({ mode: 'auto' as OcrMode, cache, geminiApiKey: 'key' });
+    (svc as any).providers[0].provider = gemini;
+    const paddleIdx = (svc as any).providers.findIndex((p: any) => p.name === 'PaddleOCR');
+    (svc as any).providers[paddleIdx].provider = paddle;
+
+    const input: OCRPageInput = {
+      image: {} as unknown as CanvasImageSource,
+      width: 100,
+      height: 100,
+      languages: ['eng'],
+    };
+    await expect(svc.recognizePage(input)).rejects.toThrow();
+    const rawError = svc.getLastRawError();
+    expect(rawError).not.toBeNull();
+    expect(rawError!.length).toBeGreaterThan(0);
+  });
+
+  it('resets lastRawError on success/cache hit', async () => {
+    const cache = makeCache();
+    const gemini = new MockProvider('Gemini', true);
+    const paddle = new MockProvider('PaddleOCR', true);
+    const svc = new HybridOcrService({ mode: 'auto' as OcrMode, cache, geminiApiKey: 'key' });
+    (svc as any).providers[0].provider = gemini;
+    const paddleIdx = (svc as any).providers.findIndex((p: any) => p.name === 'PaddleOCR');
+    (svc as any).providers[paddleIdx].provider = paddle;
+
+    const input: OCRPageInput = {
+      image: {} as unknown as CanvasImageSource,
+      width: 100,
+      height: 100,
+      languages: ['eng'],
+    };
+    await expect(svc.recognizePage(input)).rejects.toThrow();
+    expect(svc.getLastRawError()).not.toBeNull();
+
+    // Now succeed with Gemini
+    const gemini2 = new MockProvider('Gemini', false);
+    const svc2 = new HybridOcrService({
+      mode: 'auto' as OcrMode,
+      cache: makeCache(),
+      geminiApiKey: 'key',
+    });
+    (svc2 as any).providers[0].provider = gemini2;
+    await svc2.recognizePage(input);
+    expect(svc2.getLastRawError()).toBeNull();
   });
 });

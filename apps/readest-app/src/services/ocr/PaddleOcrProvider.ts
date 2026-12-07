@@ -437,6 +437,10 @@ export class PaddleOcrProvider implements OCRProvider {
     // Get pixel data from canvas
     const pixelData = this.getCanvasPixelData(canvas);
 
+    // Yield to UI before heavy detection
+    await new Promise((r) => setTimeout(r, 0));
+    if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
+
     // ---- Step 1: DBNet detection ----
     onProgress?.({ id: 'paddleocr', status: 'detecting lines', progress: 20 });
     let boxes: LineBox[] = await this.runDetectionAsync(pixelData, origWidth, origHeight);
@@ -510,6 +514,12 @@ export class PaddleOcrProvider implements OCRProvider {
       if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
 
       processed++;
+      // Yield to UI every 3 recognition crops
+      if (processed % 3 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+        if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
+      }
+
       onProgress?.({
         id: 'paddleocr',
         status: 'recognizing text',

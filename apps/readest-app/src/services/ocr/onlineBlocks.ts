@@ -72,6 +72,9 @@ export const parseOnlineJsonBlocks = (raw: string): OnlineBlock[] => {
     blocks = json.lines;
   } else if (Array.isArray(json.paragraphs)) {
     blocks = json.paragraphs;
+  } else if (typeof json.text === 'string' && json.text.trim().length > 0) {
+    // Accept top-level { "text": "..." } object (plain text fallback)
+    blocks = [{ text: json.text.trim(), box: null }];
   } else {
     return [];
   }
@@ -80,7 +83,7 @@ export const parseOnlineJsonBlocks = (raw: string): OnlineBlock[] => {
     .map((b: any) => {
       const t = String(b.text ?? b.content ?? '')
         .trim()
-        .replace(/\s+/g, ' ');
+        .replace(/[ \t]+/g, ' ');
       if (t.length === 0) return null;
       const rawBox = b.box ?? b.bbox ?? b.box_2d ?? null;
       let box: RawBox | null = null;

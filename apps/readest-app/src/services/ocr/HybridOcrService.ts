@@ -57,6 +57,8 @@ export class HybridOcrService implements OCRProvider {
   private providers: Array<{ name: string; provider: OCRProvider | null; enabled: boolean }> = [];
   private lastEngine: OcrEngineName | null = null;
   private lastFallbackReason: string | null = null;
+  private lastRawError: string | null = null;
+  private lastTriedOnlineProvider: OCRProvider | null = null;
 
   constructor(config: HybridOcrConfig) {
     this.config = config;
@@ -171,6 +173,8 @@ export class HybridOcrService implements OCRProvider {
         // Preserve original ocrVersion from the cached result; do not tag with 'Cached:'
         this.lastEngine = resolveOcrEngine(cached.result, null) ?? null;
         this.lastFallbackReason = null;
+        this.lastRawError = null;
+        this.lastTriedOnlineProvider = null;
         return cached.result;
       }
     }
@@ -201,7 +205,17 @@ export class HybridOcrService implements OCRProvider {
         continue;
       }
 
+      // Skip PaddleOCR when onlineOnly is requested
+      if (input.onlineOnly && tier.name === 'PaddleOCR') {
+        continue;
+      }
+
       if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
+
+      // Track the last online provider tried (for getLastParseNote)
+      if (tier.name !== 'PaddleOCR') {
+        this.lastTriedOnlineProvider = tier.provider;
+      }
 
       try {
         emitTierProgress({ id: tier.name, status: 'recognizing text', progress: 0 });
@@ -210,12 +224,17 @@ export class HybridOcrService implements OCRProvider {
         if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
 
         // A 0-word result is a tier failure — let the next tier run.
+        // Include parse note from online providers for better diagnostics.
         if (!result || result.words.length === 0) {
-          throw new Error('no text recognized');
+          const note = (
+            tier.provider as { getLastParseNote?: () => string | null }
+          )?.getLastParseNote?.();
+          throw new Error(`no text recognized${note ? ` [${note}]` : ''}`);
         }
 
         this.lastEngine = tier.name as OcrEngineName;
         this.lastFallbackReason = tried.length ? `${tried.join(' → ')} → ${tier.name}` : null;
+        this.lastRawError = null;
         const prefix = `${tier.name}:`;
         const ocrVersion =
           result.ocrVersion && new RegExp(`^${prefix}`, 'i').test(result.ocrVersion)
@@ -227,7 +246,8 @@ export class HybridOcrService implements OCRProvider {
         if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
         if (error instanceof DOMException && error.name === 'AbortError') throw error;
         const msg = error instanceof Error ? error.message : String(error);
-        tried.push(`${tier.name} (${msg})`);
+        const short = summarizeOcrError(msg);
+        tried.push(`${tier.name} (${short})`);
         console.warn(`HybridOCR: ${tier.name} failed, falling through: ${msg}`);
         continue;
       }
@@ -238,6 +258,7 @@ export class HybridOcrService implements OCRProvider {
       ? `${tried.join(' → ')} → all tiers failed`
       : 'no tiers available';
     this.lastEngine = null;
+    this.lastRawError = tried.length ? tried.join(' → ') : 'no tiers available';
     throw new Error(`OCR failed: ${tried.length ? tried.join(' → ') : 'no tiers available'}`);
   }
 
@@ -249,6 +270,20 @@ export class HybridOcrService implements OCRProvider {
   /** Short human-readable fallback chain for the last attempt, or null if none. */
   getLastFallbackReason(): string | null {
     return this.lastFallbackReason;
+  }
+
+  /** Full redacted error chain from the last failed attempt (for Copy debug). */
+  getLastRawError(): string | null {
+    return this.lastRawError;
+  }
+
+  /** Parse note from the last online tier that was tried (e.g., plain-text fallback, max-tokens truncation). */
+  getLastParseNote(): string | null {
+    return (
+      (
+        this.lastTriedOnlineProvider as { getLastParseNote?: () => string | null }
+      )?.getLastParseNote?.() ?? null
+    );
   }
 
   cancel(): void {
@@ -275,6 +310,49 @@ export class HybridOcrService implements OCRProvider {
     return this.providers.some((p) => p.name === name && p.enabled && p.provider);
   }
 }
+
+/** Summarize a raw OCR error string to a short, safe single line for UI. */
+export const summarizeOcrError = (raw: string): string => {
+  if (!raw) return '';
+  let s = raw;
+
+  // 1) Redact API keys and user_id immediately
+  s = s.replace(/key\s*=\s*[^\s&]+/gi, 'key=<redacted>');
+  s = s.replace(/"user_id"\s*:\s*"[^"]*"/gi, '"user_id":"<redacted>"');
+  s = s.replace(/user_id\s*=\s*"[^"]*"/gi, '"user_id":"<redacted>"');
+
+  // 2) Try to extract afford/credits info (e.g., "can only afford 3826 credits")
+  const affordMatches = s.match(/can only afford\s+(\d+)/gi);
+  let afford: number | null = null;
+  if (affordMatches) {
+    const nums = affordMatches.map((m) => parseInt(m.match(/\d+/)![0]!, 10));
+    afford = Math.min(...nums);
+  }
+  const maxTokensMatch = s.match(/up to\s+(\d+)\s*tokens?/i);
+  const maxTokens = maxTokensMatch ? parseInt(maxTokensMatch[1]!, 10) : null;
+  if (afford !== null && maxTokens !== null) {
+    return `max_tokens ${maxTokens} exceeds affordable ${afford} credits`;
+  }
+  if (afford !== null) {
+    return `affordable credits: ${afford}`;
+  }
+
+  // 3) Try to extract first JSON "message" field
+  const msgMatch = s.match(/"message"\s*:\s*"([^"]+)"/);
+  if (msgMatch) {
+    s = msgMatch[1]!;
+    // Cut at URLs / "To increase, visit"
+    s = s.split(/https?:\/\/|To increase, visit/i)[0]!;
+    s = s.replace(/\s+/g, ' ').trim();
+    if (s.length > 180) s = s.slice(0, 177) + '…';
+    return s;
+  }
+
+  // 4) Fallback: collapse whitespace, cap to 180 chars
+  s = s.replace(/\s+/g, ' ').trim();
+  if (s.length > 180) s = s.slice(0, 177) + '…';
+  return s;
+};
 
 // Factory: create HybridOcrService from settings
 export const createHybridOcrService = (config: HybridOcrConfig): HybridOcrService => {

@@ -3,13 +3,10 @@
 // Calls https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=<API_KEY>
 // with the page PNG as inline_data. Falls through on 401/429/5xx/network errors,
 // recording a 5-minute cooldown on 429 so batch pages don't stall retrying.
+//
+// Short HTTP errors, explicit parse diagnostics, plain-text line fallback.
 
-import type {
-  OCRPageInput,
-  OCRPageResult,
-  OCRProgress,
-  OCRProvider,
-} from './types';
+import type { OCRPageInput, OCRPageResult, OCRProgress, OCRProvider } from './types';
 import { buildOnlineOcrPrompt } from './onlineOcrPrompt';
 import { parseOnlineJsonBlocks, buildOnlinePageResult } from './onlineBlocks';
 
@@ -32,6 +29,7 @@ export interface GeminiOcrConfig {
 export class GeminiOcrProvider implements OCRProvider {
   private config: GeminiOcrConfig;
   private cooldowns = new Map<string, CooldownRecord>();
+  private lastParseNote: string | null = null;
 
   constructor(config: GeminiOcrConfig) {
     this.config = config;
@@ -48,6 +46,10 @@ export class GeminiOcrProvider implements OCRProvider {
 
   private clearCooldown(model: string): void {
     this.cooldowns.delete(model);
+  }
+
+  getLastParseNote(): string | null {
+    return this.lastParseNote;
   }
 
   async recognizePage(
@@ -114,27 +116,82 @@ export class GeminiOcrProvider implements OCRProvider {
       if (response.status === 401 || response.status === 403) {
         this.clearCooldown(model);
         throw new Error(
-          `Gemini unauthorized/forbidden (${response.status}) — check API key`,
+          `Gemini error (${response.status}): unauthorized/forbidden — check API key`,
         );
       }
       if (!response.ok) {
-        const body = await response.text();
-        let detail = body;
+        let shortMsg = response.statusText;
         try {
-          const json = JSON.parse(body);
-          detail = JSON.stringify(json, null, 2);
+          const json = await response.json();
+          const msg = json?.error?.message;
+          if (msg) {
+            shortMsg = String(msg).split('\n')[0]!.slice(0, 160);
+          }
         } catch {
-          // not JSON, use raw body
+          // use statusText
         }
-        throw new Error(`Gemini error (${response.status}): ${detail}`);
+        throw new Error(`Gemini error (${response.status}): ${shortMsg}`);
       }
 
       const data = await response.json();
       const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+      const candidate = data.candidates?.[0];
+      const finish = candidate?.finishReason;
+      const block = data.promptFeedback?.blockReason;
 
       onProgress?.({ id: 'gemini', status: 'done', progress: 100 });
 
-      const blocks = parseOnlineJsonBlocks(text);
+      // Handle block reason
+      if (block) {
+        this.lastParseNote = `blocked:${block}`;
+        throw new Error(`Gemini blocked (${block})`);
+      }
+
+      const trimmedText = String(text).trim();
+      if (!trimmedText) {
+        this.lastParseNote = `empty-response(finish=${finish ?? '?'})`;
+        return buildOnlinePageResult({
+          blocks: [],
+          languages: input.languages ?? ['eng'],
+          width: input.width,
+          height: input.height,
+          forcePermille: true,
+          ocrVersion: `Gemini:${model}`,
+        });
+      }
+
+      const blocks = parseOnlineJsonBlocks(trimmedText);
+
+      // If parse returned no blocks, try plain-text line fallback
+      if (blocks.length === 0) {
+        if (!trimmedText.startsWith('{') && !trimmedText.startsWith('[')) {
+          // Model returned plain prose/lines — split into lines
+          const lines = trimmedText
+            .replace(/^```[\w]*\r?\n/, '')
+            .replace(/\r?\n```$/, '')
+            .split('\n')
+            .map((l) => l.replace(/^[\-\*\u2022]\s*/, '').trim())
+            .filter((l) => l.length > 0)
+            .slice(0, 200);
+          const plainBlocks = lines.map((line) => ({ text: line, box: null }));
+          this.lastParseNote = 'plain-text-line-fallback';
+          return buildOnlinePageResult({
+            blocks: plainBlocks,
+            languages: input.languages ?? ['eng'],
+            width: input.width,
+            height: input.height,
+            forcePermille: true,
+            ocrVersion: `Gemini:${model}`,
+          });
+        } else {
+          this.lastParseNote = `json-parse-0:${trimmedText.replace(/\s+/g, ' ').slice(0, 80)}`;
+        }
+      } else if (finish === 'MAX_TOKENS') {
+        this.lastParseNote = 'ok:max-tokens-truncated';
+      } else {
+        this.lastParseNote = `ok:${blocks.length}-blocks`;
+      }
+
       return buildOnlinePageResult({
         blocks,
         languages: input.languages ?? ['eng'],

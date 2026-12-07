@@ -45,7 +45,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { recognizePDFPage } from '@/services/ocr/OCRService';
 import { ttsSessionManager, asTTSController } from '@/services/tts/TTSSessionManager';
 import { findContentAtPoint } from '../utils/crossDocSelection';
-import { HybridOcrService } from '@/services/ocr/HybridOcrService';
+import { HybridOcrService, summarizeOcrError } from '@/services/ocr/HybridOcrService';
 import { OCRCache, OCR_CACHE_SCHEMA_VERSION } from '@/services/ocr/indexedDBCache';
 import { OCRQueue } from '@/services/ocr/OCRQueue';
 import { collectTextItemsFromPage, injectOCRSpans, clearOCRSpans } from '@/services/ocr/textLayer';
@@ -300,6 +300,61 @@ const FoliateViewer: React.FC<{
   // entirely for these pages. Reset when book/doc changes.
   const usableNativePagesRef = useRef<Set<number>>(new Set());
 
+  // Single source of truth for the visible PDF page: walks the foliate
+  // renderer's mounted contents, skips the top-level `document`, and returns
+  // the primary (or first) mounted iframe Document with a .textLayer.
+  const resolveVisiblePdfTarget = (
+    preferredIndex?: number,
+  ): { sectionIndex: number; doc: Document } | null => {
+    const renderer = viewRef.current?.renderer as
+      | {
+          primaryIndex?: number;
+          index?: number;
+          getContents?: () => Array<{ index: number; doc: Document }>;
+        }
+      | null
+      | undefined;
+    const contents = renderer?.getContents?.() ?? [];
+    const pdfDocs = contents.filter(
+      (c): c is { index: number; doc: Document } =>
+        !!c?.doc && c.doc !== document && !!c.doc.querySelector?.('.textLayer'),
+    );
+    const want = preferredIndex ?? renderer?.primaryIndex ?? renderer?.index;
+    const picked =
+      (want != null ? pdfDocs.find((c) => c.index === want) : undefined) ??
+      (preferredIndex == null ? pdfDocs[0] : undefined);
+    if (!picked) return null;
+    return { sectionIndex: picked.index, doc: picked.doc };
+  };
+
+  // Shared retry entry point for AR/EN/Retry popover buttons. Resolves the
+  // currently visible PDF page (never top-level `document`) and runs OCR with
+  // force: true on it.
+  const retryCurrentVisiblePage = (lang?: 'ar' | 'en') => {
+    const target = resolveVisiblePdfTarget();
+    if (!target) {
+      setCapsuleStatus({
+        text: 'PDF page is still loading — try again',
+        error: true,
+        progress: 0,
+        engine: undefined,
+        fallbackReason: undefined,
+      });
+      return;
+    }
+    lastOcrSection.current = target.sectionIndex;
+    activePdfDocRef.current = target.doc;
+    (target.doc as { __ocrSectionIndex?: number }).__ocrSectionIndex = target.sectionIndex;
+    const book = bookData?.bookDoc as
+      | {
+          ocrSetLang?: (lang: 'ar' | 'en') => void;
+          ocrPage?: (i: number, d: Document, opts?: { force?: boolean }) => Promise<boolean>;
+        }
+      | undefined;
+    lang && book?.ocrSetLang?.(lang);
+    void book?.ocrPage?.(target.sectionIndex, target.doc, { force: true });
+  };
+
   // Persist capsule position in localStorage on mount.
   useEffect(() => {
     if (typeof localStorage === 'undefined') return;
@@ -441,6 +496,23 @@ const FoliateViewer: React.FC<{
   useUICSS(bookKey);
   useBookCoverAutoSave(bookKey);
 
+  // Read OCR-relevant scalars so the effect only re-runs when they change —
+  // not on every viewSettings/settings update (font/theme/rtl).
+  const ocrScannedPages = (viewSettings as { ocrScannedPages?: boolean } | undefined)
+    ?.ocrScannedPages;
+  const ocrMode = settings.ocrMode;
+  const ocrGeminiApiKey = settings.ocrGeminiApiKey;
+  const ocrGeminiModel = settings.ocrGeminiModel;
+  const ocrOpenRouterApiKey = settings.ocrOpenRouterApiKey;
+  const ocrOpenRouterBaseUrl = settings.ocrOpenRouterBaseUrl;
+  const ocrOpenRouterModel = settings.ocrOpenRouterModel;
+  const ocrGroqApiKey = settings.ocrGroqApiKey;
+  const ocrGroqModel = settings.ocrGroqModel;
+  const ocrMistralApiKey = settings.ocrMistralApiKey;
+  const ocrMistralModel = settings.ocrMistralModel;
+  const ocrPrimaryOnlineProvider = settings.ocrPrimaryOnlineProvider;
+  const ocrReadTablesDiagrams = settings.ocrReadTablesDiagrams;
+
   // Optional, default-off offline OCR for scanned PDFs. The hook is registered
   // on the foliate book; TTS calls it lazily and the pdf.js render hook rebuilds
   // spans on zoom/resize from the cached PDF-space boxes.
@@ -493,6 +565,46 @@ const FoliateViewer: React.FC<{
     });
     const queue = new OCRQueue();
     queueRef.current = queue;
+    // Negative memo: skip auto-retry for pages that recently failed OCR.
+    const failedPages = new Map<string, { at: number; ttl: number; reason: string }>();
+    const memoKeyFor = (pageNumber: number) =>
+      `${pageNumber}|${scriptsFor().join('+')}|${settings.ocrMode ?? 'auto'}|${typeof navigator !== 'undefined' && navigator.onLine ? 'on' : 'off'}`;
+    const memoTtlFor = (reason: string) => {
+      const r = reason.toLowerCase();
+      if (
+        r.includes('402') ||
+        r.includes('429') ||
+        r.includes('timeout') ||
+        r.includes('network') ||
+        r.includes('all-tiers-failed') ||
+        r.includes('insufficient credits')
+      ) {
+        return 45_000;
+      }
+      return 180_000;
+    };
+    const isMemoized = (pageNumber: number): boolean => {
+      const key = memoKeyFor(pageNumber);
+      const entry = failedPages.get(key);
+      if (!entry) return false;
+      if (Date.now() - entry.at > entry.ttl) {
+        failedPages.delete(key);
+        return false;
+      }
+      return true;
+    };
+    const recordMemo = (pageNumber: number, reason: string) => {
+      const key = memoKeyFor(pageNumber);
+      failedPages.set(key, { at: Date.now(), ttl: memoTtlFor(reason), reason });
+    };
+    const clearMemo = () => {
+      failedPages.clear();
+    };
+    // Single-page mode: only the current page is scanned; never fall through
+    // to main-thread PaddleOCR for background/preload pages.
+    const singlePageMode =
+      settings.ocrMode === 'offline-paddle' ||
+      (typeof navigator !== 'undefined' && !navigator.onLine);
     const marginaliaOptionsFor = (version?: string) => ({
       skipMarginalia: isOnlineOcrEngine(version ?? '') ? false : true,
     });
@@ -578,17 +690,27 @@ const FoliateViewer: React.FC<{
     };
 
     // Debug stamping — single-line summary for capsule popover.
-    const stampDebug = (doc: Document, sectionIndex: number, version?: string, note?: string) => {
+    const stampDebug = (
+      doc: Document,
+      sectionIndex: number,
+      version?: string,
+      note?: string,
+      resultWords?: number,
+      boxCount?: number,
+    ) => {
       const layer = doc.querySelector('.textLayer') as HTMLElement | null;
       const layerRect = layer?.getBoundingClientRect();
       const vp = (doc as { __ocrDisplayViewport?: ViewportLike }).__ocrDisplayViewport;
       const paddleDebug = (provider as { getDebugInfo?: () => string } | null)?.getDebugInfo?.();
-      const debugLine = `page=${sectionIndex + 1} docIdx=${sectionIndexOfDoc(doc) ?? '?'} | words=${doc.querySelectorAll('.textLayer .ocr-word').length} | ver=${version || '—'} | vp=${vp ? `${Math.round(vp.width)}x${Math.round(vp.height)}` : '?'} | layer=${layerRect ? `${Math.round(layerRect.width)}x${Math.round(layerRect.height)}` : '?'} ${paddleDebug ? `| paddle=${paddleDebug}` : ''} ${note ? `| note=${note}` : ''}`;
-      setOcrDebugInfo(debugLine);
+      const domWords = doc.querySelectorAll('.textLayer .ocr-word').length;
+      const debugLine = `page=${sectionIndex + 1} docIdx=${sectionIndexOfDoc(doc) ?? '?'} | ocrWords=${resultWords ?? '?'} domWords=${domWords} boxes=${boxCount ?? '?'} hasLayer=${doc !== document && !!doc.querySelector('.textLayer')} topDoc=${doc === document} ver=${version || '—'} vp=${vp ? `${Math.round(vp.width)}x${Math.round(vp.height)}` : '?'} layer=${layerRect ? `${Math.round(layerRect.width)}x${Math.round(layerRect.height)}` : '?'} ${paddleDebug ? `| paddle=${paddleDebug}` : ''} ${note ? `| note=${note}` : ''} ${provider.getLastParseNote?.() ? `| parse=${provider.getLastParseNote()}` : ''}`;
+      const rawError = provider.getLastRawError?.();
+      const fullDebug = rawError ? `${debugLine}\nraw=${rawError}` : debugLine;
+      setOcrDebugInfo(fullDebug);
     };
 
     // Shared guarded injection: verifies page identity, injects, stamps diagnostics, wires rerender.
-    const injectForPage = async (
+    const injectForPage = (
       doc: Document,
       sectionIndex: number,
       outcome:
@@ -596,9 +718,13 @@ const FoliateViewer: React.FC<{
         | OCRPageOutcome,
       pdfBoxes: import('@/services/ocr/types').OCRBBox[],
       vp: ViewportLike,
-    ): Promise<boolean> => {
-      // Page identity guard.
-      if ((sectionIndexOfDoc(doc) ?? sectionIndex) !== sectionIndex) return false;
+    ): boolean => {
+      // Strict page identity guard — never inject into the top-level document
+      // or a stale/wrong page.
+      if (doc === document) return false;
+      const actual = sectionIndexOfDoc(doc);
+      if (actual === undefined || actual !== sectionIndex) return false;
+      if (!doc.querySelector('.textLayer')) return false;
       const opts = marginaliaOptionsFor(
         (outcome as { result?: { ocrVersion?: string } }).result?.ocrVersion,
       );
@@ -611,7 +737,7 @@ const FoliateViewer: React.FC<{
         (doc as { __ocrRerender?: (nextVp: ViewportLike) => void }).__ocrRerender = (
           nextVp: ViewportLike,
         ) => {
-          if ((sectionIndexOfDoc(doc) ?? sectionIndex) === sectionIndex) {
+          if (sectionIndexOfDoc(doc) === sectionIndex) {
             injectOCRSpans(doc, outcome as OCRPageOutcome, pdfBoxes, nextVp, opts);
           }
         };
@@ -619,6 +745,9 @@ const FoliateViewer: React.FC<{
           doc,
           sectionIndex,
           (outcome as { result?: { ocrVersion?: string } }).result?.ocrVersion,
+          undefined,
+          (outcome as { result?: { words?: number } }).result?.words,
+          pdfBoxes.length,
         );
       } else {
         stampDebug(
@@ -626,6 +755,8 @@ const FoliateViewer: React.FC<{
           sectionIndex,
           (outcome as { result?: { ocrVersion?: string } }).result?.ocrVersion,
           'inject=false',
+          (outcome as { result?: { words?: number } }).result?.words,
+          pdfBoxes.length,
         );
       }
       return ok;
@@ -682,7 +813,7 @@ const FoliateViewer: React.FC<{
       const displayViewport =
         (doc as { __ocrDisplayViewport?: import('@/services/ocr/ocrGeometry').ViewportLike })
           .__ocrDisplayViewport ?? viewport;
-      const ok = await injectForPage(doc, sectionIndex, outcome, pdfBoxes, displayViewport);
+      const ok = injectForPage(doc, sectionIndex, outcome, pdfBoxes, displayViewport);
       if (ok && (outcome.result?.words.length ?? 0) > 0 && !signal.aborted) {
         await cache.set(bookKey, sectionIndex + 1, {
           result: outcome.result!,
@@ -699,6 +830,7 @@ const FoliateViewer: React.FC<{
     };
 
     const preload = (sectionIndex: number) => {
+      if (singlePageMode) return;
       const signal = current.signal;
       for (let page = sectionIndex + 1; page <= sectionIndex + 3; page++) {
         if (usableNativePagesRef.current.has(page - 1)) continue;
@@ -718,6 +850,7 @@ const FoliateViewer: React.FC<{
                 signal,
                 cache,
                 bookHash: bookKey,
+                onlineOnly: true,
               });
             } catch {}
           },
@@ -733,6 +866,7 @@ const FoliateViewer: React.FC<{
     book.ocrSetLang = (lang) => {
       ocrLangOverride = lang === 'ar' ? 'arabic' : 'latin';
       usableNativePagesRef.current.clear();
+      clearMemo();
     };
     book.ocrCacheStats = () => cache.getBookCacheStats(bookKey);
     book.ocrClearCache = async () => {
@@ -740,6 +874,7 @@ const FoliateViewer: React.FC<{
       ocrPages = 0;
       ocrWords = 0;
       usableNativePagesRef.current.clear();
+      clearMemo();
       try {
         if (activePdfDocRef.current) clearOCRSpans(activePdfDocRef.current);
       } catch {}
@@ -762,6 +897,8 @@ const FoliateViewer: React.FC<{
       });
     };
     eventDispatcher.on('tts-sleep-timeout', onSleepTimeout);
+    const onOnline = () => clearMemo();
+    if (typeof window !== 'undefined') window.addEventListener('online', onOnline);
     book.ocrPause = () => queue.pause();
     book.ocrResume = () => queue.resume();
     book.ocrAutoInject = async (doc: Document, passedVp?: ViewportLike) => {
@@ -781,7 +918,7 @@ const FoliateViewer: React.FC<{
         if (sectionIndexOfDoc(doc) !== sectionIndex) return;
         vp = page.getViewport({ scale: 1, rotation: 0 });
       }
-      await injectForPage(
+      injectForPage(
         doc,
         sectionIndex,
         { source: 'ocr', profile: { class: 'empty' } as never, result: entry.result },
@@ -796,9 +933,44 @@ const FoliateViewer: React.FC<{
       current.abort();
       current = new AbortController();
       const signal = current.signal;
-      (doc as { __ocrSectionIndex?: number }).__ocrSectionIndex = sectionIndex;
+
+      // Re-resolve the doc when callers pass the top-level document or a doc
+      // without a text layer (e.g. popover buttons before the iframe mounts).
+      let resolvedDoc = doc;
+      if (!resolvedDoc || resolvedDoc === document || !resolvedDoc.querySelector?.('.textLayer')) {
+        let target = resolveVisiblePdfTarget(sectionIndex);
+        if (!target) {
+          // Poll up to 15 × 100ms (abort-aware) for the iframe to mount.
+          for (let i = 0; i < 15 && !signal.aborted; i++) {
+            await new Promise((r) => setTimeout(r, 100));
+            if (signal.aborted) break;
+            target = resolveVisiblePdfTarget(sectionIndex);
+            if (target) break;
+          }
+        }
+        if (!target) {
+          pagePReadyResolver.current?.();
+          setCapsuleStatus({
+            text: `PDF page ${sectionIndex + 1} is not mounted yet`,
+            error: true,
+            progress: 0,
+            engine: undefined,
+            fallbackReason: undefined,
+          });
+          return false;
+        }
+        resolvedDoc = target.doc;
+        sectionIndex = target.sectionIndex;
+      }
+      // Trust the iframe's real index when it differs from the caller's stale value.
+      const realIndex = sectionIndexOfDoc(resolvedDoc);
+      if (realIndex !== undefined && realIndex !== sectionIndex) {
+        sectionIndex = realIndex;
+      }
+      (resolvedDoc as { __ocrSectionIndex?: number }).__ocrSectionIndex = sectionIndex;
       lastOcrSection.current = sectionIndex;
-      activePdfDocRef.current = doc;
+      activePdfDocRef.current = resolvedDoc;
+      doc = resolvedDoc;
       if (ocrReadyTimer.current) clearTimeout(ocrReadyTimer.current);
 
       // Never deadlock a previous TTS awaiter on page change / abort.
@@ -808,9 +980,27 @@ const FoliateViewer: React.FC<{
       const pageNumber = sectionIndex + 1;
       const totalPages = bookData?.bookDoc?.sections?.length ?? 0;
       const start = pageNumber;
-      const end = Math.min(totalPages, start + 9);
+      const span = singlePageMode ? 1 : 10;
+      const end = Math.min(totalPages, start + span - 1);
       const windowSize = end - start + 1;
-      const minReady = Math.min(5, windowSize);
+      const minReady = Math.min(singlePageMode ? 1 : 5, windowSize);
+
+      // Negative memo: skip auto-retry for recently-failed pages (no force).
+      if (!force && isMemoized(pageNumber)) {
+        const entry = failedPages.get(memoKeyFor(pageNumber));
+        const reason = entry?.reason ?? 'no text recognized';
+        pagePReadyResolver.current?.();
+        stampDebug(doc, sectionIndex, undefined, 'memo:no-auto-retry');
+        setCapsuleStatus({
+          text: summarizeOcrError(reason),
+          error: true,
+          progress: 0,
+          engine: undefined,
+          fallbackReason: reason,
+        });
+        return false;
+      }
+      if (force) clearMemo();
 
       // Clear previous preparing state.
       setPreparingWindow(null);
@@ -855,7 +1045,7 @@ const FoliateViewer: React.FC<{
               (doc as { __ocrDisplayViewport?: import('@/services/ocr/ocrGeometry').ViewportLike })
                 .__ocrDisplayViewport ?? page.getViewport({ scale: 1, rotation: 0 });
             if (signal.aborted) return false;
-            injected = await injectForPage(
+            injected = injectForPage(
               doc,
               sectionIndex,
               { source: 'ocr', profile: { class: 'empty' } as never, result: entry.result },
@@ -880,6 +1070,7 @@ const FoliateViewer: React.FC<{
             );
           }
           // Injection failed — no words injected.
+          recordMemo(pageNumber, 'OCR produced no injectable words on this page');
           setCapsuleStatus({
             text: 'OCR produced no injectable words on this page',
             error: true,
@@ -889,6 +1080,7 @@ const FoliateViewer: React.FC<{
           return false;
         }
         // OCR failed / empty: keep error status, return false so TTS falls back.
+        recordMemo(pageNumber, 'no text recognized');
         return false;
       };
 
@@ -910,7 +1102,7 @@ const FoliateViewer: React.FC<{
             (doc as { __ocrDisplayViewport?: import('@/services/ocr/ocrGeometry').ViewportLike })
               .__ocrDisplayViewport ?? page.getViewport({ scale: 1, rotation: 0 });
           if (signal.aborted) return false;
-          const injected = await injectForPage(
+          const injected = injectForPage(
             doc,
             sectionIndex,
             { source: 'ocr', profile: { class: 'empty' } as never, result: cached.result },
@@ -928,8 +1120,23 @@ const FoliateViewer: React.FC<{
             setCapsuleOpen(false);
             return true;
           }
-          // Injection failed — delete stale cache and fall through to re-scan fresh.
-          await cache.delete(bookKey, pageNumber);
+          // Injection failed — keep good cache entries; only delete when the
+          // entry itself is structurally invalid.
+          const wordsLen = cached.result?.words?.length ?? 0;
+          const boxesLen = cached.pdfBoxes?.length ?? 0;
+          if (!wordsLen || boxesLen !== wordsLen) {
+            await cache.delete(bookKey, pageNumber);
+          } else {
+            stampDebug(doc, sectionIndex, cached.result?.ocrVersion, 'guard-rejected-doc');
+            setCapsuleStatus({
+              text: 'OCR page could not be injected into the current iframe',
+              error: true,
+              progress: 0,
+              engine: resolveBookEngine(cached.result) ?? undefined,
+              fallbackReason: undefined,
+            });
+          }
+          return false;
         }
 
         // Fast path: clean native text layer → no OCR, no overlay, no canvas.
@@ -1022,8 +1229,10 @@ const FoliateViewer: React.FC<{
                     );
                   } else if (!signal.aborted) {
                     pagePFailed = true;
+                    const failReason = result?.outcome?.error ?? 'OCR failed: no text recognized';
+                    recordMemo(pageNumber, failReason);
                     setCapsuleStatus({
-                      text: result?.outcome?.error ?? 'OCR failed: no text recognized',
+                      text: failReason,
                       error: true,
                       progress: 0,
                       engine:
@@ -1036,7 +1245,8 @@ const FoliateViewer: React.FC<{
                     setPreparingWindow(null);
                   }
                 } else {
-                  // Other pages: cache only, no doc injection.
+                  // Other pages: cache only, no doc injection. Online-only so
+                  // background prefetch never falls through to PaddleOCR.
                   await recognizePDFPage({
                     doc: pdfDoc as never,
                     pageNumber: p,
@@ -1046,6 +1256,7 @@ const FoliateViewer: React.FC<{
                     signal,
                     cache,
                     bookHash: bookKey,
+                    onlineOnly: true,
                   });
                   if (signal.aborted) return;
                 }
@@ -1059,8 +1270,10 @@ const FoliateViewer: React.FC<{
               if (!signal.aborted && !(err instanceof DOMException && err.name === 'AbortError')) {
                 if (isPageP) {
                   pagePFailed = true;
+                  const failReason = err instanceof Error ? err.message : String(err);
+                  recordMemo(pageNumber, failReason);
                   setCapsuleStatus({
-                    text: err instanceof Error ? err.message : String(err),
+                    text: failReason,
                     error: true,
                     progress: 0,
                     engine: extractOcrEngine(provider.getLastEngine?.() ?? undefined) ?? undefined,
@@ -1137,6 +1350,7 @@ const FoliateViewer: React.FC<{
                 signal: current.signal,
                 cache,
                 bookHash: bookKey,
+                onlineOnly: true,
               });
             } catch {}
           },
@@ -1147,6 +1361,7 @@ const FoliateViewer: React.FC<{
     return () => {
       current.abort();
       eventDispatcher.off('tts-sleep-timeout', onSleepTimeout);
+      if (typeof window !== 'undefined') window.removeEventListener('online', onOnline);
       if (ocrReadyTimer.current) clearTimeout(ocrReadyTimer.current);
       provider.terminate();
       book.ocrPage = undefined;
@@ -1160,7 +1375,24 @@ const FoliateViewer: React.FC<{
       book.ocrCacheStats = undefined;
       book.ocrClearCache = undefined;
     };
-  }, [bookData?.book, bookData?.bookDoc, bookKey, viewSettings, settings]);
+  }, [
+    bookData?.book,
+    bookData?.bookDoc,
+    bookKey,
+    ocrScannedPages,
+    ocrMode,
+    ocrGeminiApiKey,
+    ocrGeminiModel,
+    ocrOpenRouterApiKey,
+    ocrOpenRouterBaseUrl,
+    ocrOpenRouterModel,
+    ocrGroqApiKey,
+    ocrGroqModel,
+    ocrMistralApiKey,
+    ocrMistralModel,
+    ocrPrimaryOnlineProvider,
+    ocrReadTablesDiagrams,
+  ]);
 
   // Coalesce setProgress writes within a single animation frame.
   //
@@ -1620,12 +1852,18 @@ const FoliateViewer: React.FC<{
         // Only prompt when no real native text items AND no OCR layer injected.
         if (!hasNativeText && !hasOcrLayer) {
           setCapsuleStatus(
-            (current) => current ?? { text: 'Scanned page — tap Scan', error: false, progress: 0 },
+            (current) => current ?? { text: 'Scanned page — tap Retry', error: false, progress: 0 },
           );
         } else if (hasNativeText || hasOcrLayer) {
           // Clear capsule status on usable native pages or OCR'd pages, but never
           // wipe an active scan or an error state.
           setCapsuleStatus((cur) => (cur && (cur.error || cur.progress < 100) ? cur : null));
+        }
+        // Sync OCR refs for the newly loaded visible PDF page.
+        if (speaksForBook && detail.doc !== document) {
+          lastOcrSection.current = detail.index;
+          activePdfDocRef.current = detail.doc;
+          (detail.doc as { __ocrSectionIndex?: number }).__ocrSectionIndex = detail.index;
         }
       }
       applyEinkModeAttribute(detail.doc, viewSettings.isEink || false);
@@ -1842,6 +2080,20 @@ const FoliateViewer: React.FC<{
     }
     heldParallelRelocateRef.current = null;
     syncParallelViews(detail);
+
+    // Keep OCR refs synced to the visible PDF page for pre-paginated/PDF docs.
+    if (
+      detail?.index != null &&
+      Number.isFinite(detail.index) &&
+      bookDoc.rendition?.layout === 'pre-paginated'
+    ) {
+      lastOcrSection.current = detail.index;
+      const target = resolveVisiblePdfTarget(detail.index);
+      if (target) {
+        activePdfDocRef.current = target.doc;
+        (target.doc as { __ocrSectionIndex?: number }).__ocrSectionIndex = target.sectionIndex;
+      }
+    }
   };
 
   const syncParallelViews = (detail: { index: number; fraction: number }) => {
@@ -2912,10 +3164,10 @@ const FoliateViewer: React.FC<{
                       {capsuleStatus.engine ?? 'Waiting…'}
                     </span>
                   </div>
-                  <span className='text-sm text-base-content/50 whitespace-normal break-words leading-none'>
-                    {capsuleStatus.fallbackReason ?? capsuleStatus.text ?? '—'}
-                  </span>
-                  <div className='mt-1.5 select-text break-all rounded bg-base-200/70 p-1.5 font-mono text-[11px] leading-snug text-base-content/70'>
+                  <div className='max-h-16 overflow-y-auto whitespace-normal break-words text-sm text-base-content/60 leading-snug'>
+                    {summarizeOcrError(capsuleStatus.fallbackReason ?? capsuleStatus.text ?? '—')}
+                  </div>
+                  <div className='mt-1.5 select-text break-all rounded bg-base-200/70 p-1.5 font-mono text-[11px] leading-snug text-base-content/70 max-h-20 overflow-y-auto'>
                     {ocrDebugInfo || 'No OCR diagnostics yet'}
                   </div>
                 </div>
@@ -2945,11 +3197,7 @@ const FoliateViewer: React.FC<{
                         }
                       | undefined;
                     book?.ocrSetLang?.('ar');
-                    void book?.ocrPage?.(
-                      lastOcrSection.current,
-                      activePdfDocRef.current ?? document,
-                      { force: true },
-                    );
+                    void retryCurrentVisiblePage('ar');
                   }}
                 >
                   AR
@@ -2976,11 +3224,7 @@ const FoliateViewer: React.FC<{
                         }
                       | undefined;
                     book?.ocrSetLang?.('en');
-                    void book?.ocrPage?.(
-                      lastOcrSection.current,
-                      activePdfDocRef.current ?? document,
-                      { force: true },
-                    );
+                    void retryCurrentVisiblePage('en');
                   }}
                 >
                   EN
@@ -3000,20 +3244,7 @@ const FoliateViewer: React.FC<{
                   type='button'
                   className='btn btn-xs btn-ghost'
                   onClick={() => {
-                    const book = bookData?.bookDoc as
-                      | {
-                          ocrPage?: (
-                            i: number,
-                            d: Document,
-                            opts?: { force?: boolean },
-                          ) => Promise<boolean>;
-                        }
-                      | undefined;
-                    void book?.ocrPage?.(
-                      lastOcrSection.current,
-                      activePdfDocRef.current ?? document,
-                      { force: true },
-                    );
+                    void retryCurrentVisiblePage();
                   }}
                 >
                   {_('Retry')}
