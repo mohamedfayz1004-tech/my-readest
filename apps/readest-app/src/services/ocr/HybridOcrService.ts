@@ -183,6 +183,12 @@ export class HybridOcrService implements OCRProvider {
     for (const tier of ordered) {
       if (!tier.provider) continue;
 
+      const emitTierProgress = (p: OCRProgress) => {
+        const raw = Number(p.progress) || 0;
+        const normalized = Math.max(0, Math.min(1, raw > 1 ? raw / 100 : raw));
+        onProgress?.({ ...p, id: p.id || tier.name, progress: normalized });
+      };
+
       // Skip online providers when offline — record in tried
       if (
         (tier.name === 'Gemini' ||
@@ -198,8 +204,8 @@ export class HybridOcrService implements OCRProvider {
       if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
 
       try {
-        onProgress?.({ id: tier.name, status: 'recognizing text', progress: 0 });
-        const result = await tier.provider.recognizePage(input, onProgress);
+        emitTierProgress({ id: tier.name, status: 'recognizing text', progress: 0 });
+        const result = await tier.provider.recognizePage(input, emitTierProgress);
 
         if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
 

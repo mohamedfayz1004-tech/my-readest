@@ -69,9 +69,12 @@ export const collectTextItemsFromPage = async (
     // pdf.js items often report height: 0 or omit width entirely; `??` does not
     // catch `0`, so guard explicitly and fall back to a font-derived size so
     // line-band clustering and `arabicLtrRunRatio` stay stable.
-    const rawH = (typeof item.height === 'number' && item.height > 0) ? item.height : fontH;
+    const rawH = typeof item.height === 'number' && item.height > 0 ? item.height : fontH;
     const h = Math.max(rawH * scale, 1);
-    const rawW = (typeof item.width === 'number' && item.width > 0) ? item.width : Math.max(str.length * fontH * 0.5, 1);
+    const rawW =
+      typeof item.width === 'number' && item.width > 0
+        ? item.width
+        : Math.max(str.length * fontH * 0.5, 1);
     const w = Math.max(rawW * scale, 1);
     let x: number;
     let yTop: number;
@@ -96,6 +99,11 @@ export interface MarginaliaOptions {
   marginRatio?: number;
   /** Maximum words in a short running title inside the margin band. */
   maxShortLineWords?: number;
+}
+
+export interface OCRFragmentOptions extends MarginaliaOptions {
+  skipMarginalia?: boolean;
+  renderScaleY?: number;
 }
 
 /**
@@ -138,15 +146,16 @@ export const isMarginaliaLine = (
  * percentages of `displayViewport`. Y=0 is at the TOP of the page.
  *
  * The paragraph covers the whole page (`inset: 0`) so word span percentages
- * are relative to the full page. Each non-final word span carries its
- * trailing space inside so TTS reads a contiguous stream while Range
- * rects still land on individual word spans.
+ * are relative to the full page. Each word span carries NO trailing space
+ * inside; inter-word spaces are sibling text nodes so TTS reads a contiguous
+ * stream while Range rects exclude trailing spaces.
  */
 const makePara = (
   doc: Document,
   entries: Array<{ word: OCRWord; box: OCRBBox }>,
   paraIdx: number,
   displayViewport: ViewportLike,
+  renderScaleY: number = 1,
 ): HTMLParagraphElement => {
   const paraLang = dominantLang(entries.map((e) => e.word));
   const para = doc.createElement('p');
@@ -169,13 +178,21 @@ const makePara = (
   para.style.color = 'transparent';
   para.style.webkitTextFillColor = 'transparent';
 
+  // Sanitize renderScaleY
+  const scaleY =
+    typeof renderScaleY === 'number' && Number.isFinite(renderScaleY) && renderScaleY > 0
+      ? renderScaleY
+      : 1;
+
   const lastIndex = entries.length - 1;
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!;
     const box = entry.box;
     const span = doc.createElement('span');
     span.className = 'ocr-word';
-    span.textContent = entry.word.text + (i < lastIndex ? ' ' : '');
+    // NO trailing space inside the span; spaces are sibling text nodes
+    span.textContent = entry.word.text;
+    span.dir = entry.word.dir ?? (paraLang === 'ar' ? 'rtl' : 'ltr');
     span.style.position = 'absolute';
     span.style.whiteSpace = 'pre';
     span.style.pointerEvents = 'auto';
@@ -183,10 +200,15 @@ const makePara = (
     span.style.top = `${(box.y0 / Math.max(displayViewport.height, 1)) * 100}%`;
     span.style.width = `${((box.x1 - box.x0) / Math.max(displayViewport.width, 1)) * 100}%`;
     span.style.height = `${((box.y1 - box.y0) / Math.max(displayViewport.height, 1)) * 100}%`;
-    const boxH = Math.max(1, box.y1 - box.y0);
-    span.style.fontSize = `${Math.max(1, boxH * 0.92)}px`;
-    span.style.lineHeight = '1';
+
+    const boxH = Math.max(1, (box.y1 - box.y0) * scaleY);
+    span.style.fontSize = `${Math.max(1, boxH * 0.85)}px`;
+    span.style.lineHeight = `${boxH}px`;
+
     para.appendChild(span);
+    if (i < lastIndex) {
+      para.appendChild(doc.createTextNode(' '));
+    }
   }
 
   return para;
@@ -259,7 +281,7 @@ export const buildOCRFragment = (
   outcome: OCRPageOutcome,
   pdfBoxes: readonly OCRBBox[],
   displayViewport: ViewportLike,
-  options: MarginaliaOptions & { skipMarginalia?: boolean } = {},
+  options: OCRFragmentOptions = {},
 ): DocumentFragment => {
   const fragment = doc.createDocumentFragment();
   const words = outcome.result?.words ?? [];
@@ -309,7 +331,7 @@ export const buildOCRFragment = (
   let paraCounter = 0;
   for (const [, paraEntries] of paragraphs) {
     if (!paraEntries.length) continue;
-    const para = makePara(doc, paraEntries, paraCounter, displayViewport);
+    const para = makePara(doc, paraEntries, paraCounter, displayViewport, options.renderScaleY);
     fragment.appendChild(para);
     paraCounter++;
   }
@@ -322,24 +344,52 @@ export const injectOCRSpans = (
   outcome: OCRPageOutcome,
   pdfBoxes: readonly OCRBBox[],
   displayViewport: ViewportLike,
-  options: MarginaliaOptions & { skipMarginalia?: boolean } = {},
+  options: OCRFragmentOptions = {},
 ): boolean => {
   const layer = doc.querySelector('.textLayer');
   if (!layer || outcome.source !== 'ocr' || !outcome.result?.words.length) return false;
   if (pdfBoxes.length !== outcome.result.words.length) return false;
-  const fragment = buildOCRFragment(doc, outcome, pdfBoxes, displayViewport, options);
-  if (!fragment.childNodes.length) return false;
+
+  // Measure actual rendered layer height before building fragment.
+  const layerEl = layer as HTMLElement;
+  const measuredH = layerEl.getBoundingClientRect().height || layerEl.clientHeight || 0;
+  const renderScaleY =
+    measuredH > 0 && displayViewport.height > 0 ? measuredH / displayViewport.height : 1;
+
+  // Preserve pdf.js's selection sentinel if present.
+  const endOfContent = layer.querySelector('.endOfContent');
+
+  const fragment = buildOCRFragment(doc, outcome, pdfBoxes, displayViewport, {
+    ...options,
+    renderScaleY,
+  });
+
+  // Require at least one actual word span (covers all-marginalia-filtered pages).
+  if (!fragment.querySelector('.ocr-word')) return false;
+
+  // Count words BEFORE fragment is emptied by replaceChildren.
+  const wordCount = fragment.querySelectorAll('.ocr-word').length;
+
   const lang = dominantLang(outcome.result.words);
   // Pin .textLayer inline (globals.css does not load inside foliate-js PDF
   // blob iframes — only text_layer_builder.css loads there).
-  (layer as HTMLElement).style.position = 'absolute';
-  (layer as HTMLElement).style.inset = '0';
-  (layer as HTMLElement).style.width = '100%';
-  (layer as HTMLElement).style.height = '100%';
-  (layer as HTMLElement).dataset['ocrLayer'] = 'true';
-  (layer as HTMLElement).lang = lang;
-  (layer as HTMLElement).dir = lang === 'ar' ? 'rtl' : 'ltr';
+  layerEl.style.position = 'absolute';
+  layerEl.style.inset = '0';
+  layerEl.style.width = '100%';
+  layerEl.style.height = '100%';
+  layerEl.dataset['ocrLayer'] = 'true';
+  layerEl.lang = lang;
+  layerEl.dir = lang === 'ar' ? 'rtl' : 'ltr';
+
   layer.replaceChildren(fragment);
+
+  // Re-append endOfContent sentinel after replacing children.
+  if (endOfContent) layer.appendChild(endOfContent);
+
+  // Stamp diagnostics.
+  layerEl.dataset['ocrWords'] = String(wordCount);
+  layerEl.dataset['ocrVersion'] = outcome.result.ocrVersion ?? '';
+
   return true;
 };
 

@@ -11,7 +11,16 @@ import {
 describe('parseOnlineJsonBlocks', () => {
   it('parses fenced JSON with CRLF and surrounding prose', () => {
     const crlf = String.fromCharCode(13, 10);
-    const raw = 'Here is the output:' + crlf + '```json' + crlf + '{"blocks":[{"text":"Hello","box":[100,200,200,400]}]}' + crlf + '```' + crlf + 'Done.';
+    const raw =
+      'Here is the output:' +
+      crlf +
+      '```json' +
+      crlf +
+      '{"blocks":[{"text":"Hello","box":[100,200,200,400]}]}' +
+      crlf +
+      '```' +
+      crlf +
+      'Done.';
     const blocks = parseOnlineJsonBlocks(raw);
     expect(blocks).toHaveLength(1);
     expect(blocks[0]!.text).toBe('Hello');
@@ -35,7 +44,10 @@ describe('parseOnlineJsonBlocks', () => {
   });
 
   it('accepts top-level array', () => {
-    const raw = JSON.stringify([{ text: 'A', box: [0, 0, 10, 10] }, { text: 'B', box: [10, 10, 20, 20] }]);
+    const raw = JSON.stringify([
+      { text: 'A', box: [0, 0, 10, 10] },
+      { text: 'B', box: [10, 10, 20, 20] },
+    ]);
     const blocks = parseOnlineJsonBlocks(raw);
     expect(blocks).toHaveLength(2);
   });
@@ -137,7 +149,11 @@ describe('sliceLineWords', () => {
   });
 
   it('English line with ara in languages: detected ltr, Winner leftmost', () => {
-    const words = sliceLineWords('Winner Reader OCR test', { x0: 0, y0: 0, x1: 1000, y1: 50 }, 'ltr');
+    const words = sliceLineWords(
+      'Winner Reader OCR test',
+      { x0: 0, y0: 0, x1: 1000, y1: 50 },
+      'ltr',
+    );
     expect(words.map((w) => w.text)).toEqual(['Winner', 'Reader', 'OCR', 'test']);
     expect(words[0]!.bbox.x0).toBeLessThan(words[words.length - 1]!.bbox.x0);
     // Winner is leftmost
@@ -149,7 +165,11 @@ describe('sliceLineWords', () => {
   });
 
   it('Mixed RTL line: LTR run intact between Arabic tokens', () => {
-    const words = sliceLineWords('قرأت كتاب Winner Reader اليوم', { x0: 0, y0: 0, x1: 1000, y1: 50 }, 'rtl');
+    const words = sliceLineWords(
+      'قرأت كتاب Winner Reader اليوم',
+      { x0: 0, y0: 0, x1: 1000, y1: 50 },
+      'rtl',
+    );
     const texts = words.map((w) => w.text);
     expect(texts).toEqual(['قرأت', 'كتاب', 'Winner', 'Reader', 'اليوم']);
     // 'Winner' left of 'Reader' (LTR run intact)
@@ -281,11 +301,7 @@ describe('buildOnlinePageResult', () => {
 
   it('consecutive missing boxes advance Y for each line', () => {
     const result = buildOnlinePageResult({
-      blocks: [
-        baseBlock('A', undefined),
-        baseBlock('B', undefined),
-        baseBlock('C', undefined),
-      ],
+      blocks: [baseBlock('A', undefined), baseBlock('B', undefined), baseBlock('C', undefined)],
       languages: ['eng'],
       width: 1000,
       height: 1400,
@@ -315,5 +331,83 @@ describe('buildOnlinePageResult', () => {
     });
     expect(result.lines[0]!.text).toBe('مرحبا بالعالم');
     expect(result.logicalOrder).toBe(true);
+  });
+
+  describe('Y-band reading-order normalization', () => {
+    it('Arabic same-band split heading emitted LEFT-first -> RTL coalesced', () => {
+      const blocks = [
+        { text: 'الثاني', box: [100, 100, 140, 420] as [number, number, number, number] },
+        { text: 'الجزء', box: [100, 500, 140, 800] as [number, number, number, number] },
+      ];
+      const result = buildOnlinePageResult({
+        blocks,
+        languages: ['ara'],
+        width: 1000,
+        height: 1400,
+        forcePermille: true,
+        ocrVersion: 'Gemini:test',
+      });
+      expect(result.text).toBe('الجزء الثاني');
+      expect(result.lines).toHaveLength(1);
+      expect(result.lines[0]!.words.map((w) => w.text)).toEqual(['الجزء', 'الثاني']);
+      expect(result.lines[0]!.words[0]!.bbox.x0).toBeGreaterThan(
+        result.lines[0]!.words[1]!.bbox.x0,
+      );
+    });
+
+    it('English same-band blocks emitted RIGHT-first -> LTR reading order', () => {
+      const blocks = [
+        { text: 'right', box: [100, 500, 140, 800] as [number, number, number, number] },
+        { text: 'left', box: [100, 100, 140, 420] as [number, number, number, number] },
+      ];
+      const result = buildOnlinePageResult({
+        blocks,
+        languages: ['eng'],
+        width: 1000,
+        height: 1400,
+        forcePermille: true,
+        ocrVersion: 'OpenRouter:test',
+      });
+      expect(result.text).toBe('left right');
+      expect(result.lines).toHaveLength(1);
+      expect(result.lines[0]!.words.map((w) => w.text)).toEqual(['left', 'right']);
+    });
+
+    it('Blocks emitted out of top-to-bottom Y order -> lines ordered top-to-bottom', () => {
+      const blocks = [
+        { text: 'Bottom', box: [100, 700, 400, 800] as [number, number, number, number] },
+        { text: 'Top', box: [100, 100, 400, 200] as [number, number, number, number] },
+      ];
+      const result = buildOnlinePageResult({
+        blocks,
+        languages: ['eng'],
+        width: 1000,
+        height: 1400,
+        forcePermille: true,
+        ocrVersion: 'OpenRouter:test',
+      });
+      expect(result.lines).toHaveLength(2);
+      expect(result.lines[0]!.text).toBe('Top');
+      expect(result.lines[1]!.text).toBe('Bottom');
+      expect(result.lines[0]!.bbox.y0).toBeLessThan(result.lines[1]!.bbox.y0);
+    });
+
+    it('Blocks with missing/null box keep original emission order', () => {
+      const blocks = [
+        { text: 'First', box: null },
+        { text: 'Second', box: null },
+      ];
+      const result = buildOnlinePageResult({
+        blocks,
+        languages: ['eng'],
+        width: 1000,
+        height: 1400,
+        forcePermille: false,
+        ocrVersion: 'OpenRouter:test',
+      });
+      expect(result.lines).toHaveLength(2);
+      expect(result.lines[0]!.text).toBe('First');
+      expect(result.lines[1]!.text).toBe('Second');
+    });
   });
 });

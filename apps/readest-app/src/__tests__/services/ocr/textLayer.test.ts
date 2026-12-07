@@ -262,10 +262,7 @@ describe('textLayer', () => {
       width: pageHeight * scale,
       height: pageHeight * scale,
       scale,
-      convertToViewportPoint: (x: number, y: number) => [
-        x * scale,
-        pageHeight * scale - y * scale,
-      ],
+      convertToViewportPoint: (x: number, y: number) => [x * scale, pageHeight * scale - y * scale],
     };
     const items = await collectTextItemsFromPage(page, viewport);
 
@@ -310,7 +307,7 @@ describe('textLayer pointerEvents + per-paragraph lang/dir', () => {
     }
   });
 
-  it('per-paragraph dir follows that paragraph\'s own words (Arabic para rtl, English para ltr)', () => {
+  it("per-paragraph dir follows that paragraph's own words (Arabic para rtl, English para ltr)", () => {
     const doc = document.implementation.createHTMLDocument('t');
     const arabic = Array.from({ length: 3 }, (_, i) => word(i, `كلمة${i}`, 0, 'arabic'));
     arabic.forEach((w) => {
@@ -333,7 +330,7 @@ describe('textLayer pointerEvents + per-paragraph lang/dir', () => {
     expect(paras[1]!.lang).toBe('en');
   });
 
-  it('24px-tall box on 800px viewport produces fontSize ~22px (not 6px)', () => {
+  it('24px-tall box on 800px viewport produces fontSize ~20.4px (not 6px)', () => {
     const doc = document.implementation.createHTMLDocument('t');
     const wideViewport = { ...viewport, width: 800, height: 800 };
     const words = [word(0, 'Hello', 0, 'latin')];
@@ -343,6 +340,81 @@ describe('textLayer pointerEvents + per-paragraph lang/dir', () => {
       skipMarginalia: false,
     });
     const span = fragment.querySelector<HTMLElement>('span.ocr-word')!;
-    expect(parseFloat(span.style.fontSize)).toBeCloseTo(22.08, 1);
+    expect(parseFloat(span.style.fontSize)).toBeCloseTo(20.4, 1);
+  });
+});
+
+describe('textLayer renderScaleY and word spacing', () => {
+  it('each .ocr-word span has no trailing space; para.textContent joins with single spaces', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    const words = [word(0, 'Hello', 0, 'latin'), word(1, 'world', 0, 'latin')];
+    const boxes = [
+      { x0: 0, y0: 0, x1: 30, y1: 20 },
+      { x0: 35, y0: 0, x1: 65, y1: 20 },
+    ];
+    const fragment = buildOCRFragment(doc, outcome(words), boxes, viewport, {
+      skipMarginalia: false,
+    });
+    const spans = fragment.querySelectorAll('span.ocr-word');
+    expect(spans).toHaveLength(2);
+    expect(spans[0]!.textContent).toBe('Hello');
+    expect(spans[1]!.textContent).toBe('world');
+    // para.textContent still joins with single spaces
+    const para = fragment.querySelector('p.ocr-paragraph')!;
+    expect(para.textContent).toBe('Hello world');
+  });
+
+  it('renderScaleY: 0.5 on height 20 -> fontSize 8.5px, lineHeight 10px', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    const words = [word(0, 'Test', 0, 'latin')];
+    // box height = 20 display pixels
+    const boxes = [{ x0: 0, y0: 0, x1: 40, y1: 20 }];
+    const fragment = buildOCRFragment(doc, outcome(words), boxes, viewport, {
+      skipMarginalia: false,
+      renderScaleY: 0.5,
+    });
+    const span = fragment.querySelector<HTMLElement>('span.ocr-word')!;
+    expect(span.style.fontSize).toBe('8.5px');
+    expect(span.style.lineHeight).toBe('10px');
+  });
+});
+
+describe('injectOCRSpans endOfContent and diagnostics', () => {
+  it('preserves endOfContent sentinel as last child and stamps data-ocr-words / data-ocr-version', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    doc.body.innerHTML = '<div class="textLayer"><div class="endOfContent"></div></div>';
+    const words = [word(0, 'Hello', 0, 'latin'), word(1, 'world', 0, 'latin')];
+    const boxes = [
+      { x0: 0, y0: 0, x1: 30, y1: 20 },
+      { x0: 35, y0: 0, x1: 65, y1: 20 },
+    ];
+    const result = injectOCRSpans(doc, outcome(words), boxes, viewport, {
+      skipMarginalia: false,
+    });
+    expect(result).toBe(true);
+    const layer = doc.querySelector('.textLayer')! as HTMLElement;
+    // endOfContent is last child
+    const endOfContent = layer.querySelector('.endOfContent');
+    expect(endOfContent).toBeTruthy();
+    expect(layer.lastChild).toBe(endOfContent);
+    // diagnostics stamped
+    expect(layer.dataset['ocrWords']).toBe('2');
+    expect(layer.dataset['ocrVersion']).toBe('test');
+  });
+
+  it('returns false and does not set data-ocr-layer when all words are marginalia', () => {
+    const doc = document.implementation.createHTMLDocument('t');
+    doc.body.innerHTML = '<div class="textLayer"></div>';
+    // Single 2-digit page number at bottom 2% of page
+    const words = [word(0, '42', 0, 'latin')];
+    words[0]!.paragraphIndex = 0;
+    words[0]!.lineIndex = 0;
+    const boxes = [{ x0: 40, y0: 98, x1: 60, y1: 100 }]; // y0=98% of page height
+    const result = injectOCRSpans(doc, outcome(words), boxes, viewport, {
+      skipMarginalia: true, // default
+    });
+    expect(result).toBe(false);
+    const layer = doc.querySelector('.textLayer')! as HTMLElement;
+    expect(layer.dataset['ocrLayer']).toBeFalsy();
   });
 });

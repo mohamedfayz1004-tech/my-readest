@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { PaddleOcrProvider } from '@/services/ocr/PaddleOcrProvider';
 import type { LineBox, RecWord } from '@/services/ocr/PaddleOcrProvider';
 
@@ -158,5 +158,103 @@ describe('PaddleOcrProvider result assembly (pure)', () => {
 
     // Full text is lines joined by newline.
     expect(result.text).toBe(result.lines.map((l) => l.text).join('\n'));
+  });
+});
+
+describe('PaddleOcrProvider.preprocessRec', () => {
+  const provider = new PaddleOcrProvider({ maxEdge: 960 });
+  const preprocessRec = (provider as any).preprocessRec.bind(provider);
+  let resizeStub: () => void;
+
+  beforeEach(() => {
+    const originalResize = (provider as any).resize;
+    (provider as any).resize = vi.fn(
+      (_s: unknown, _sw: number, _sh: number, dw: number, dh: number) =>
+        new Uint8ClampedArray(dw * dh * 4).fill(128),
+    );
+    resizeStub = () => {
+      (provider as any).resize = originalResize;
+    };
+  });
+
+  afterEach(() => {
+    resizeStub();
+  });
+
+  it('pads short resized lines with white (normVal=1) and never emits NaN', () => {
+    // srcW=96, srcH=48 → scale=1 → resizedDstW=96 < dstW=320 → 224 padded columns
+    const srcW = 96;
+    const srcH = 48;
+    const dstW = 320;
+
+    const h = 48;
+    const w = dstW;
+
+    const out = preprocessRec(new Uint8ClampedArray(srcW * srcH * 4), srcW, srcH, dstW);
+
+    expect(out.length).toBe(1 * 3 * h * w);
+
+    // Every value must be finite.
+    for (let i = 0; i < out.length; i++) {
+      expect(Number.isFinite(out[i]!)).toBe(true);
+    }
+
+    // Non-padded columns (x < 96): gray=128 → normVal = (128/255 - 0.5) / 0.5 ≈ 0.0039
+    const grayNorm = (128 / 255 - 0.5) / 0.5;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < 96; x++) {
+        const idx = y * w + x;
+        expect(out[idx]!).toBeCloseTo(grayNorm, 4);
+        expect(out[idx + h * w]!).toBeCloseTo(grayNorm, 4);
+        expect(out[idx + 2 * h * w]!).toBeCloseTo(grayNorm, 4);
+      }
+      // Padded columns (x >= 96): white → normVal = 1
+      for (let x = 96; x < w; x++) {
+        const idx = y * w + x;
+        expect(out[idx]!).toBe(1);
+        expect(out[idx + h * w]!).toBe(1);
+        expect(out[idx + 2 * h * w]!).toBe(1);
+      }
+    }
+  });
+});
+
+describe('PaddleOcrProvider.nmsBoxes', () => {
+  const provider = new PaddleOcrProvider({ maxEdge: 960 });
+  const nmsBoxes = (provider as any).nmsBoxes.bind(provider);
+
+  it('keeps two side-by-side same-row boxes (vo=1, ho=0, iou=0)', () => {
+    const boxes: LineBox[] = [
+      { x0: 0, y0: 0, x1: 100, y1: 50, score: 0.9 },
+      { x0: 100, y0: 0, x1: 200, y1: 50, score: 0.8 },
+    ];
+    const kept = nmsBoxes(boxes);
+    expect(kept).toHaveLength(2);
+  });
+
+  it('drops near-identical overlapping boxes (iou > 0.35)', () => {
+    const boxes: LineBox[] = [
+      { x0: 0, y0: 0, x1: 100, y1: 50, score: 0.9 },
+      { x0: 10, y0: 10, x1: 110, y1: 60, score: 0.8 },
+    ];
+    const kept = nmsBoxes(boxes);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.score).toBe(0.9);
+  });
+});
+
+describe('PaddleOcrProvider.recognizePage abort', () => {
+  it('rejects immediately with AbortError when signal is already aborted', async () => {
+    const provider = new PaddleOcrProvider({ maxEdge: 960 });
+    const controller = new AbortController();
+    controller.abort();
+
+    const canvas = document.createElement('canvas') as HTMLCanvasElement;
+    await expect(
+      provider.recognizePage(
+        { image: canvas, width: 100, height: 100, signal: controller.signal },
+        () => {},
+      ),
+    ).rejects.toThrow(new DOMException('OCR cancelled', 'AbortError'));
   });
 });

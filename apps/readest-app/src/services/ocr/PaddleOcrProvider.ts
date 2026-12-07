@@ -18,6 +18,7 @@ import type {
   OCRPageResult,
   OCRParagraph,
   OCRProgress,
+  OCRProgressStatus,
   OCRProvider,
   OCRScript,
   OCRWord,
@@ -56,9 +57,11 @@ const DET_BOX_MIN_AREA = 100;
 
 // Arabic letters (excludes Arabic-Indic digits ٠-٩ / ٠-٩ and Arabic punctuation ، ; ؟)
 // used for the "has any Arabic letter" guard in reverseArabicLine.
-const ARABIC_LETTERS_RE = /[\u0621-\u063A\u0641-\u064A\u0671-\u06D3\u06D5\u06EE-\u06EF\u06FA-\u06FC\u06FF\u0750-\u077F\u08A0-\u08FF]/u;
+const ARABIC_LETTERS_RE =
+  /[\u0621-\u063A\u0641-\u064A\u0671-\u06D3\u06D5\u06EE-\u06EF\u06FA-\u06FC\u06FF\u0750-\u077F\u08A0-\u08FF]/u;
 // Arabic letters + harakat + tatweel, EXCLUDING Arabic-Indic digits (LTR) and Arabic punctuation.
-const ARABIC_RUN = /[\u0621-\u063A\u0641-\u064A\u0671-\u06D3\u06D5\u06EE-\u06EF\u06FA-\u06FC\u06FF\u0750-\u077F\u08A0-\u08FF\u0640\u064B-\u065F\u0670\u06D6-\u06ED]/u;
+const ARABIC_RUN =
+  /[\u0621-\u063A\u0641-\u064A\u0671-\u06D3\u06D5\u06EE-\u06EF\u06FA-\u06FC\u06FF\u0750-\u077F\u08A0-\u08FF\u0640\u064B-\u065F\u0670\u06D6-\u06ED]/u;
 // Edge/bracket punctuation that migrates to the logical side of an Arabic token.
 const EDGE_PUNCT_RE = /^[.،؛:!?؟()[\]{}«»"']+/;
 const TRAILING_PUNCT_RE = /[.،؛:!?؟()[\]{}«»"']+$/;
@@ -114,46 +117,152 @@ async function ocrCacheSet(key: string, buffer: ArrayBuffer): Promise<void> {
   }
 }
 
+function anySignal(signals: AbortSignal[]): AbortSignal {
+  const ac = new AbortController();
+  const abort = () => ac.abort();
+  for (const s of signals) {
+    if (s.aborted) {
+      ac.abort();
+      return ac.signal;
+    }
+    s.addEventListener('abort', abort, { once: true });
+  }
+  return ac.signal;
+}
+
+async function fetchDict(url: string, signal?: AbortSignal): Promise<string> {
+  const controller = new AbortController();
+  const linkedSignal = signal ? anySignal([signal, controller.signal]) : controller.signal;
+  let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const response = await fetch(url, { signal: linkedSignal });
+    if (!response.ok)
+      throw new Error(
+        `Failed to download dictionary ${url}: ${response.status} ${response.statusText}`,
+      );
+    return await response.text();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function fetchModel(
   url: string,
   cacheKey: string,
-  onProgress?: (loaded: number, total: number) => void,
+  opts?: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    onProgress?: (loaded: number, total: number) => void;
+  },
 ): Promise<ArrayBuffer> {
-  // Try cache first
-  const cached = await ocrCacheGet(cacheKey);
-  if (cached) return cached;
+  const signal = opts?.signal;
+  const timeoutMs = opts?.timeoutMs ?? 45_000;
+  const onProgress = opts?.onProgress;
 
-  // Remote download with progress
-  const response = await fetch(url, { cache: 'no-store' });
-  if (!response.ok)
+  if (signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
+
+  // Cache read with corruption check: undersized cached entries are deleted and re-downloaded.
+  const cached = await ocrCacheGet(cacheKey);
+  if (cached) {
+    if (cached.byteLength > 1024) {
+      onProgress?.(cached.byteLength, cached.byteLength);
+      return cached;
+    }
+    try {
+      const cache = await ocrCacheOpen();
+      await cache.delete(cacheKey);
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  // Link external abort signal to an internal abort controller.
+  const externalUnlink = () => externalAbortController.abort();
+  const externalAbortController = new AbortController();
+  signal?.addEventListener('abort', externalUnlink, { once: true });
+
+  const controller = new AbortController();
+  const fetchSignal = signal ? anySignal([signal, controller.signal]) : controller.signal;
+
+  let inactivityTimer: ReturnType<typeof setTimeout> | null = setTimeout(
+    () => controller.abort(),
+    timeoutMs,
+  );
+  const resetInactivity = () => {
+    if (inactivityTimer) clearTimeout(inactivityTimer);
+    inactivityTimer = setTimeout(() => controller.abort(), timeoutMs);
+  };
+
+  let response: Response;
+  try {
+    response = await fetch(url, { signal: fetchSignal, cache: 'no-store' });
+  } catch (err) {
+    if (inactivityTimer) clearTimeout(inactivityTimer);
+    signal?.removeEventListener('abort', externalUnlink);
+    if (signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
+    if (err instanceof DOMException && err.name === 'AbortError')
+      throw new Error(`PaddleOCR: model download timed out (${cacheKey})`);
+    throw err;
+  }
+
+  if (!response.ok) {
+    if (inactivityTimer) clearTimeout(inactivityTimer);
+    signal?.removeEventListener('abort', externalUnlink);
     throw new Error(`Failed to download ${cacheKey}: ${response.status} ${response.statusText}`);
+  }
 
   const total = response.headers.get('content-length')
     ? Number(response.headers.get('content-length'))
     : 0;
-  const reader = response.body!.getReader();
-  const chunks: Uint8Array[] = [];
+
   let loaded = 0;
+  let resultBuffer: ArrayBuffer;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    loaded += value.byteLength;
-    onProgress?.(loaded, total ?? 0);
+  if (!response.body) {
+    const ab = await response.arrayBuffer();
+    if (inactivityTimer) clearTimeout(inactivityTimer);
+    signal?.removeEventListener('abort', externalUnlink);
+    loaded = ab.byteLength;
+    resultBuffer = ab;
+  } else {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        loaded += value.byteLength;
+        resetInactivity();
+        onProgress?.(loaded, total ?? 0);
+        if (signal?.aborted) {
+          controller.abort();
+          throw new DOMException('OCR cancelled', 'AbortError');
+        }
+      }
+    } finally {
+      if (inactivityTimer) clearTimeout(inactivityTimer);
+    }
+
+    const result = new Uint8Array(loaded);
+    let offset = 0;
+    for (const chunk of chunks) {
+      result.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    resultBuffer = result.buffer;
   }
 
-  const result = new Uint8Array(loaded);
-  let offset = 0;
-  for (const chunk of chunks) {
-    result.set(chunk, offset);
-    offset += chunk.byteLength;
+  signal?.removeEventListener('abort', externalUnlink);
+
+  if (signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
+
+  // Only write to cache after a complete, non-aborted download with loaded > 1024.
+  if (loaded > 1024) {
+    await ocrCacheSet(cacheKey, resultBuffer);
   }
 
-  // Store in cache (best-effort, fire-and-forget)
-  void ocrCacheSet(cacheKey, result.buffer);
-
-  return result.buffer;
+  return resultBuffer;
 }
 
 export interface LineBox {
@@ -178,6 +287,9 @@ export interface PaddleOcrConfig {
 
 export class PaddleOcrProvider implements OCRProvider {
   public lastBoxCount = 0;
+  public lastDetectedBoxes = 0;
+  public lastRecognizedLines = 0;
+  public lastDroppedLowConf = 0;
   private detSession: OrtSession | null = null;
   private recArSession: OrtSession | null = null;
   private recEnSession: OrtSession | null = null;
@@ -185,6 +297,18 @@ export class PaddleOcrProvider implements OCRProvider {
   private enDict: string[] = [];
   private ort: OrtSession | null = null;
   private initPromise: Promise<void> | null = null;
+  private initAbortController: AbortController | null = null;
+
+  /** Public diagnostic counters for the last recognition run. */
+  public getDebugInfo() {
+    return {
+      detectedBoxes: this.lastDetectedBoxes,
+      mergedBoxes: this.lastBoxCount,
+      recognizedLines: this.lastRecognizedLines,
+      droppedLowConf: this.lastDroppedLowConf,
+      modelsCached: !!this.detSession && !!this.recArSession && !!this.recEnSession && !!this.ort,
+    };
+  }
 
   constructor(_config: PaddleOcrConfig = {}) {}
 
@@ -194,7 +318,10 @@ export class PaddleOcrProvider implements OCRProvider {
     try {
       const cache = await caches.open(CACHE_NAME);
       for (const key of MODEL_CACHE_KEYS) {
-        if (!(await cache.match(key))) return false;
+        const cached = await cache.match(key);
+        if (!cached) return false;
+        const ab = await cached.arrayBuffer();
+        if (ab.byteLength <= 1024) return false;
       }
       return true;
     } catch (_) {
@@ -219,7 +346,9 @@ export class PaddleOcrProvider implements OCRProvider {
    *  Reports progress via `onProgress(file, loaded, total)` for each file. */
   async downloadModels(
     onProgress?: (file: string, loaded: number, total: number) => void,
+    opts?: { signal?: AbortSignal },
   ): Promise<void> {
+    const signal = opts?.signal;
     const files = [
       { name: 'det.onnx', url: DET_MODEL_REMOTE, key: 'det.onnx' },
       { name: 'rec_ar.onnx', url: REC_AR_MODEL_REMOTE, key: 'rec_ar.onnx' },
@@ -232,58 +361,27 @@ export class PaddleOcrProvider implements OCRProvider {
     ];
 
     for (const file of files) {
-      // Skip if already cached
-      if (typeof caches !== 'undefined') {
+      if (signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
+
+      // Skip if already cached and valid (> 1024 bytes)
+      const cached = await ocrCacheGet(file.key);
+      if (cached && cached.byteLength > 1024) {
+        onProgress?.(file.name, cached.byteLength, cached.byteLength);
+        continue;
+      }
+      if (cached) {
         try {
-          const cache = await caches.open(CACHE_NAME);
-          if (await cache.match(file.key)) continue;
+          const cache = await ocrCacheOpen();
+          await cache.delete(file.key);
         } catch (_) {
-          // Cache not available, proceed to download
+          // ignore
         }
       }
 
-      const response = await fetch(file.url, { cache: 'no-store' });
-      if (!response.ok)
-        throw new Error(
-          `Failed to download ${file.name}: ${response.status} ${response.statusText}`,
-        );
-
-      const total = response.headers.get('content-length')
-        ? Number(response.headers.get('content-length'))
-        : 0;
-      const reader = response.body!.getReader();
-      const chunks: Uint8Array[] = [];
-      let loaded = 0;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(value);
-        loaded += value.byteLength;
-        onProgress?.(file.name, loaded, total);
-      }
-
-      const result = new Uint8Array(loaded);
-      let offset = 0;
-      for (const chunk of chunks) {
-        result.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
-
-      // Store in cache (best-effort)
-      if (typeof caches !== 'undefined') {
-        try {
-          const cache = await caches.open(CACHE_NAME);
-          await cache.put(
-            file.key,
-            new Response(result.buffer as ArrayBuffer, {
-              headers: { 'Content-Type': 'application/octet-stream' },
-            }),
-          );
-        } catch (_) {
-          // Best-effort cache
-        }
-      }
+      await fetchModel(file.url, file.key, {
+        signal,
+        onProgress: (loaded, total) => onProgress?.(file.name, loaded, total),
+      });
     }
   }
 
@@ -293,7 +391,24 @@ export class PaddleOcrProvider implements OCRProvider {
   ): Promise<OCRPageResult> {
     if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
 
-    await this.init();
+    const initPromise = this.init(input.signal, onProgress);
+    const signal = input.signal;
+    if (signal) {
+      await Promise.race([
+        initPromise,
+        new Promise<never>((_, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => reject(new DOMException('OCR cancelled', 'AbortError')),
+            { once: true },
+          );
+        }),
+      ]);
+    } else {
+      await initPromise;
+    }
+    if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
+
     if (!this.detSession || !this.recArSession || !this.recEnSession || !this.ort) {
       throw new Error('PaddleOCR: ONNX sessions not initialized');
     }
@@ -328,21 +443,10 @@ export class PaddleOcrProvider implements OCRProvider {
 
     // NMS: deduplicate overlapping boxes (same line recognized twice)
     boxes = this.nmsBoxes(boxes);
+    this.lastDetectedBoxes = boxes.length;
 
     // Merge horizontally adjacent same-row DBNet boxes into union line boxes
     boxes = this.mergeSameRowBoxes(boxes);
-
-    // Sort merged boxes top-to-bottom; same-row boxes sort RTL for Arabic, LTR for English
-    boxes.sort((a, b) => {
-      const ay = a.y0 + (a.y1 - a.y0) / 2;
-      const by = b.y0 + (b.y1 - b.y0) / 2;
-      const sameRow = Math.abs(ay - by) < Math.min(a.y1 - a.y0, b.y1 - b.y0) * 1.0;
-      if (sameRow) {
-        return useArabic ? b.x0 - a.x0 : a.x0 - b.x0;
-      }
-      return ay - by;
-    });
-
     this.lastBoxCount = boxes.length;
 
     onProgress?.({ id: 'paddleocr', status: 'recognizing text', progress: 40 });
@@ -400,9 +504,17 @@ export class PaddleOcrProvider implements OCRProvider {
     const allWords: OCRWord[] = [];
     let wordIndex = 0;
     let lineIndex = 0;
+    let processed = 0;
 
     for (const box of orderedBoxes) {
       if (input.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
+
+      processed++;
+      onProgress?.({
+        id: 'paddleocr',
+        status: 'recognizing text',
+        progress: 40 + Math.round(40 * (processed / Math.max(1, orderedBoxes.length))),
+      });
 
       const crop = this.cropLine(pixelData, box);
       if (crop.data.length === 0) continue;
@@ -415,10 +527,16 @@ export class PaddleOcrProvider implements OCRProvider {
       const confidence = decoded.confidence;
 
       // Confidence filter: drop low-confidence lines (border noise, gibberish)
-      if (confidence < 0.65) continue;
+      if (confidence < 0.65) {
+        this.lastDroppedLowConf++;
+        continue;
+      }
 
       // When lang is Arabic, drop pure-Latin gibberish lines (0 Arabic chars, 0 digits)
-      if (useArabic && !/[\u0600-\u06FF]/.test(lineText) && !/\d/.test(lineText)) continue;
+      if (useArabic && !/[\u0600-\u06FF]/.test(lineText) && !/\d/.test(lineText)) {
+        this.lastDroppedLowConf++;
+        continue;
+      }
 
       // PP-OCRv3 Arabic outputs characters in visual RTL order. reverseArabicLine
       // reverses token order and code points within Arabic runs, producing logical
@@ -433,7 +551,13 @@ export class PaddleOcrProvider implements OCRProvider {
       const { dir } = detectLineScriptDir(lineText, useArabic ? 'rtl' : 'ltr');
 
       // Split line into words with proportional bboxes (logical order preserved).
-      const wordsInLine = this.splitLineIntoWords(lineText, box, lineIndex, dir === 'rtl', confidence);
+      const wordsInLine = this.splitLineIntoWords(
+        lineText,
+        box,
+        lineIndex,
+        dir === 'rtl',
+        confidence,
+      );
 
       // Convert to OCRWord with sequential GLOBAL index, shared object identity.
       const lineWords: OCRWord[] = wordsInLine.map((w) => ({
@@ -472,12 +596,16 @@ export class PaddleOcrProvider implements OCRProvider {
       allLines.push(line);
     }
 
+    this.lastRecognizedLines = allLines.length;
+
     onProgress?.({ id: 'paddleocr', status: 'recognizing text', progress: 80 });
 
     // ---- Step 4: Group LINES into paragraphs (same rules as online builder) ----
     const medianLineHeight =
       allLines.length > 0
-        ? allLines.map((l) => l.bbox.y1 - l.bbox.y0).sort((a, b) => a - b)[Math.floor(allLines.length / 2)]!
+        ? allLines.map((l) => l.bbox.y1 - l.bbox.y0).sort((a, b) => a - b)[
+            Math.floor(allLines.length / 2)
+          ]!
         : 16;
 
     const overlapPct = (a: OCRBBox, b: OCRBBox): number => {
@@ -585,49 +713,103 @@ export class PaddleOcrProvider implements OCRProvider {
   }
 
   cancel(): void {
-    // No active request to cancel at provider level
+    this.initAbortController?.abort();
+    this.initPromise = null;
   }
 
   terminate(): void {
+    this.initAbortController?.abort();
+    this.initPromise = null;
+    this.initAbortController = null;
     this.detSession = null;
     this.recArSession = null;
     this.recEnSession = null;
     this.ort = null;
-    this.initPromise = null;
   }
 
   // ========================================================================
   // Initialization
   // ========================================================================
 
-  private async init(): Promise<void> {
+  private async init(
+    signal?: AbortSignal,
+    onProgress?: (progress: OCRProgress) => void,
+  ): Promise<void> {
+    // Fast-fail offline when models are not cached.
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.onLine === false &&
+      !(await this.areModelsCached())
+    ) {
+      throw new Error(
+        'Offline OCR models are not downloaded yet. Connect to the internet once (or download the offline pack in OCR settings).',
+      );
+    }
+
     if (this.initPromise) return this.initPromise;
+
     this.initPromise = (async () => {
+      const initAbortController = new AbortController();
+      this.initAbortController = initAbortController;
+
+      const initTimeoutMs = 120_000;
+      let initTimeout: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+        initAbortController.abort();
+        this.initPromise = null;
+        this.initAbortController = null;
+        this.detSession = null;
+        this.recArSession = null;
+        this.recEnSession = null;
+        this.ort = null;
+      }, initTimeoutMs);
+
+      let progressWeight = 0;
+      const reportProgress = (status: OCRProgressStatus, weight: number) => {
+        progressWeight = Math.min(30, progressWeight + weight);
+        onProgress?.({ id: 'paddleocr', status, progress: progressWeight });
+      };
+
       try {
+        const unlink = () => initAbortController.abort();
+        signal?.addEventListener('abort', unlink, { once: true });
+
         // Load onnxruntime-web via external script tag — NEVER bundled into Next.js/Turbopack chunks.
-        // This keeps the app startup bundle 100% clean; ort.min.js is fetched only when OCR is needed.
         if (!(window as any).ort) {
+          reportProgress('loading paddle models', 5);
           await loadOrtScript();
         }
         const ortModule = (window as any).ort;
         this.ort = ortModule as unknown as OrtSession;
 
         // Load ort-wasm-simd-threaded.wasm from Cache API bytes via wasmBinary
-        // (ort 1.31.1 supports wasmBinary — zero network fetch for the WASM).
-        const wasmBuf = await fetchModel(ORT_WASM_REMOTE, 'ort-wasm-simd-threaded.wasm');
+        reportProgress('loading paddle models', 8);
+        const wasmBuf = await fetchModel(ORT_WASM_REMOTE, 'ort-wasm-simd-threaded.wasm', {
+          signal: initAbortController.signal,
+          timeoutMs: 45_000,
+        });
         this.ort.env.wasm.numThreads = 1;
         this.ort.env.wasm.wasmBinary = wasmBuf;
         this.ort.env.wasm.wasmPaths = {
           mjs: new URL('/ocr/ort/ort-wasm-simd-threaded.mjs', window.location.origin).href,
         };
 
-        // Download detection + recognition models from HuggingFace (cached permanently in Cache API)
+        // Download detection + recognition models + dictionaries (cached permanently in Cache API)
+        reportProgress('loading language models', 8);
         const [detBuf, recArBuf, recEnBuf, arDictText, enDictText] = await Promise.all([
-          fetchModel(DET_MODEL_REMOTE, 'det.onnx'),
-          fetchModel(REC_AR_MODEL_REMOTE, 'rec_ar.onnx'),
-          fetchModel(REC_EN_MODEL_REMOTE, 'rec_en.onnx'),
-          fetch(AR_DICT).then((r) => r.text()),
-          fetch(EN_DICT).then((r) => r.text()),
+          fetchModel(DET_MODEL_REMOTE, 'det.onnx', {
+            signal: initAbortController.signal,
+            timeoutMs: 45_000,
+          }),
+          fetchModel(REC_AR_MODEL_REMOTE, 'rec_ar.onnx', {
+            signal: initAbortController.signal,
+            timeoutMs: 45_000,
+          }),
+          fetchModel(REC_EN_MODEL_REMOTE, 'rec_en.onnx', {
+            signal: initAbortController.signal,
+            timeoutMs: 45_000,
+          }),
+          fetchDict(AR_DICT, initAbortController.signal),
+          fetchDict(EN_DICT, initAbortController.signal),
         ]);
 
         this.detSession = await this.ort.InferenceSession.create(detBuf);
@@ -639,8 +821,13 @@ export class PaddleOcrProvider implements OCRProvider {
 
         this.arDict = this.loadDict(arDictText);
         this.enDict = this.loadDict(enDictText);
+
+        reportProgress('initializing recognition', 1);
       } catch (error) {
-        this.initPromise = null; // allow retry on next page
+        if (initTimeout) clearTimeout(initTimeout);
+        signal?.removeEventListener('abort', () => initAbortController.abort());
+        this.initPromise = null;
+        this.initAbortController = null;
         this.detSession = null;
         this.recArSession = null;
         this.recEnSession = null;
@@ -649,6 +836,8 @@ export class PaddleOcrProvider implements OCRProvider {
           `PaddleOCR init failed: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
+      if (initTimeout) clearTimeout(initTimeout);
+      this.initAbortController = null;
     })();
     return this.initPromise;
   }
@@ -970,7 +1159,11 @@ export class PaddleOcrProvider implements OCRProvider {
       for (const k of kept) {
         const iou = this.computeIoU(box, k);
         const vo = this.computeVerticalOverlap(box, k);
-        if (iou > 0.35 || vo > 0.6) {
+        const iw = Math.max(0, Math.min(box.x1, k.x1) - Math.max(box.x0, k.x0));
+        const ho = iw / Math.max(1, Math.min(box.x1 - box.x0, k.x1 - k.x0));
+        // Side-by-side columns on the same row have vo > 0.6 but iou = 0 and ho = 0;
+        // only drop when horizontal overlap is substantial too.
+        if (iou > 0.35 || (vo > 0.6 && ho > 0.5)) {
           dup = true;
           break;
         }
@@ -1138,17 +1331,24 @@ export class PaddleOcrProvider implements OCRProvider {
         let r = 0,
           g = 0,
           b = 0;
-        if (x < dstW) {
-          const offset = (y * dstW + x) * 4;
+        if (x < resizedDstW) {
+          const offset = (y * resizedDstW + x) * 4;
           r = resized[offset]! / 255;
           g = resized[offset + 1]! / 255;
           b = resized[offset + 2]! / 255;
+        } else {
+          // White padding beyond the resized width: normVal = (1 - 0.5) / 0.5 = 1
+          r = 1;
+          g = 1;
+          b = 1;
         }
         const gray = (r + g + b) / 3;
         const normVal = (gray - 0.5) / 0.5;
-        out[idx] = normVal;
-        out[idx + h * w] = normVal;
-        out[idx + 2 * h * w] = normVal;
+        // Guard against any NaN/Infinity leaking into the tensor.
+        const safeNorm = Number.isFinite(normVal) ? normVal : 1;
+        out[idx] = safeNorm;
+        out[idx + h * w] = safeNorm;
+        out[idx + 2 * h * w] = safeNorm;
         idx++;
       }
     }
@@ -1279,7 +1479,11 @@ export class PaddleOcrProvider implements OCRProvider {
     rtl: boolean = false,
     confidence: number = 0.9,
   ): RecWord[] {
-    const sliced = sliceLineWords(lineText, { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 }, rtl ? 'rtl' : 'ltr');
+    const sliced = sliceLineWords(
+      lineText,
+      { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 },
+      rtl ? 'rtl' : 'ltr',
+    );
     return sliced.map((s) => ({
       text: s.text,
       bbox: { x0: s.bbox.x0, y0: s.bbox.y0, x1: s.bbox.x1, y1: s.bbox.y1 },

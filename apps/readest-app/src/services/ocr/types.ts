@@ -97,6 +97,7 @@ export interface OCRProvider {
   recognizePage(input: OCRPageInput, onProgress?: (p: OCRProgress) => void): Promise<OCRPageResult>;
   cancel(): void;
   terminate(): void;
+  getLastEngine?: () => string | null;
 }
 
 export type TextLayerClass =

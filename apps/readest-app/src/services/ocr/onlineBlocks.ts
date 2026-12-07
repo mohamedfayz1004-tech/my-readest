@@ -78,7 +78,9 @@ export const parseOnlineJsonBlocks = (raw: string): OnlineBlock[] => {
 
   return blocks
     .map((b: any) => {
-      const t = String(b.text ?? b.content ?? '').trim().replace(/\s+/g, ' ');
+      const t = String(b.text ?? b.content ?? '')
+        .trim()
+        .replace(/\s+/g, ' ');
       if (t.length === 0) return null;
       const rawBox = b.box ?? b.bbox ?? b.box_2d ?? null;
       let box: RawBox | null = null;
@@ -216,7 +218,7 @@ export const sliceLineWords = (
   for (let r = 0; r < runs.length; r++) {
     const run = runs[r]!;
     const runWeight = runWeights[r]!;
-    const runSpan = (bbox.x1 - bbox.x0) > 0 ? (runWeight / totalWeight) * (bbox.x1 - bbox.x0) : 0;
+    const runSpan = bbox.x1 - bbox.x0 > 0 ? (runWeight / totalWeight) * (bbox.x1 - bbox.x0) : 0;
     const runWidth = Math.max(1, Math.round(runSpan));
     let runX0: number;
     let runX1: number;
@@ -259,7 +261,8 @@ export const sliceLineWords = (
         tcursor = tokX1;
       }
       const tokScript = detectTokenScript(token);
-      const script: OCRScript = tokScript === 'rtl' ? 'arabic' : tokScript === 'ltr' ? 'latin' : 'other';
+      const script: OCRScript =
+        tokScript === 'rtl' ? 'arabic' : tokScript === 'ltr' ? 'latin' : 'other';
       const dir: OCRDirection = tokScript === 'rtl' ? 'rtl' : 'ltr';
       words.push({
         text: token,
@@ -282,9 +285,7 @@ export interface BuildOnlinePageResultInput {
   ocrVersion: string;
 }
 
-export const buildOnlinePageResult = (
-  input: BuildOnlinePageResultInput,
-): OCRPageResult => {
+export const buildOnlinePageResult = (input: BuildOnlinePageResultInput): OCRPageResult => {
   const { blocks, languages, width, height, forcePermille, ocrVersion } = input;
   const fallbackDir: OCRDirection = languages.includes('ara') ? 'rtl' : 'ltr';
 
@@ -304,6 +305,142 @@ export const buildOnlinePageResult = (
     pxBoxByIndex.set(validIdxs[vi]!, pxBoxes[vi]!);
   }
 
+  // --- Y-band reading-order normalization ---
+  // Reorders blocks into top-to-bottom Y bands, sorts within band by x0
+  // (rtl descending / ltr ascending), and coalesces adjacent same-dir blocks.
+  // Only applied when ALL non-empty blocks have valid pixel boxes; otherwise
+  // the original emission-order path is preserved (synthesized cursorY bands
+  // depend on emission order).
+  const getValidPxBox = (i: number): OCRBBox | undefined => {
+    const pxBox = pxBoxByIndex.get(i);
+    if (!pxBox) return undefined;
+    const w = pxBox.x1 - pxBox.x0;
+    const h = pxBox.y1 - pxBox.y0;
+    if (w <= 1 || h <= 1) return undefined;
+    if (w * h > width * height * 0.9) return undefined;
+    return pxBox;
+  };
+
+  const nonEmptyIdxs: number[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i]!.text.split(/\s+/).filter((w) => w.length > 0).length > 0) {
+      nonEmptyIdxs.push(i);
+    }
+  }
+
+  const allHaveValidBoxes =
+    nonEmptyIdxs.length >= 2 && nonEmptyIdxs.every((i) => getValidPxBox(i) !== undefined);
+
+  interface EffBlock {
+    text: string;
+    origIndex: number;
+    pxBox?: OCRBBox;
+  }
+  let effBlocks: EffBlock[];
+
+  if (allHaveValidBoxes) {
+    // Sort by center-Y ascending (tie-break: original index).
+    const sortedIdxs = [...nonEmptyIdxs].sort((a, b) => {
+      const boxA = getValidPxBox(a)!;
+      const boxB = getValidPxBox(b)!;
+      const cyA = (boxA.y0 + boxA.y1) / 2;
+      const cyB = (boxB.y0 + boxB.y1) / 2;
+      if (cyA !== cyB) return cyA - cyB;
+      return a - b;
+    });
+
+    // Greedily build horizontal Y-bands.
+    type Band = { indices: number[]; y0: number; y1: number; cy: number };
+    const bands: Band[] = [];
+    let currentBand: Band | null = null;
+
+    for (const idx of sortedIdxs) {
+      const box = getValidPxBox(idx)!;
+      const blockH = box.y1 - box.y0;
+      const blockCy = (box.y0 + box.y1) / 2;
+
+      if (currentBand === null) {
+        currentBand = { indices: [idx], y0: box.y0, y1: box.y1, cy: blockCy };
+      } else {
+        const bandH = currentBand.y1 - currentBand.y0;
+        const vOverlap = Math.max(
+          0,
+          Math.min(box.y1, currentBand.y1) - Math.max(box.y0, currentBand.y0),
+        );
+        const joins =
+          vOverlap >= 0.5 * Math.min(blockH, bandH) ||
+          Math.abs(blockCy - currentBand.cy) <= 0.6 * Math.min(blockH, bandH);
+
+        if (joins) {
+          currentBand.indices.push(idx);
+          currentBand.y0 = Math.min(currentBand.y0, box.y0);
+          currentBand.y1 = Math.max(currentBand.y1, box.y1);
+          currentBand.cy = (currentBand.y0 + currentBand.y1) / 2;
+        } else {
+          bands.push(currentBand);
+          currentBand = { indices: [idx], y0: box.y0, y1: box.y1, cy: blockCy };
+        }
+      }
+    }
+    if (currentBand) bands.push(currentBand);
+
+    // Process each band: sort by x0, coalesce adjacent same-dir blocks.
+    effBlocks = [];
+    for (const band of bands) {
+      const bandTexts = band.indices.map((i) => blocks[i]!.text);
+      const { dir: bandDir } = detectLineScriptDir(bandTexts.join(' '), fallbackDir);
+
+      const bandSorted = [...band.indices].sort((a, b) => {
+        const boxA = getValidPxBox(a)!;
+        const boxB = getValidPxBox(b)!;
+        let cmp = bandDir === 'rtl' ? boxB.x0 - boxA.x0 : boxA.x0 - boxB.x0;
+        if (cmp !== 0) return cmp;
+        return a - b;
+      });
+
+      let coalesced: { text: string; pxBox: OCRBBox }[] = [];
+      for (const idx of bandSorted) {
+        const box = getValidPxBox(idx)!;
+        const blockDir = detectLineScriptDir(blocks[idx]!.text, fallbackDir).dir;
+
+        if (coalesced.length > 0) {
+          const last = coalesced[coalesced.length - 1]!;
+          const lastBox = last.pxBox;
+          const lastDir = detectLineScriptDir(last.text, fallbackDir).dir;
+
+          const gap = bandDir === 'rtl' ? lastBox.x0 - box.x1 : box.x0 - lastBox.x1;
+          const hA = lastBox.y1 - lastBox.y0;
+          const hB = box.y1 - box.y0;
+          const wA = lastBox.x1 - lastBox.x0;
+          const wB = box.x1 - box.x0;
+
+          if (
+            lastDir === blockDir &&
+            gap <= 1.5 * Math.max(hA, hB) &&
+            gap >= -0.5 * Math.min(wA, wB)
+          ) {
+            last.text = last.text + ' ' + blocks[idx]!.text;
+            last.pxBox = {
+              x0: Math.min(lastBox.x0, box.x0),
+              y0: Math.min(lastBox.y0, box.y0),
+              x1: Math.max(lastBox.x1, box.x1),
+              y1: Math.max(lastBox.y1, box.y1),
+            };
+            continue;
+          }
+        }
+
+        coalesced.push({ text: blocks[idx]!.text, pxBox: box });
+      }
+
+      for (const c of coalesced) {
+        effBlocks.push({ text: c.text, origIndex: -1, pxBox: c.pxBox });
+      }
+    }
+  } else {
+    effBlocks = blocks.map((b, i) => ({ text: b.text, origIndex: i }));
+  }
+
   const allLines: OCRLine[] = [];
   const allWords: OCRWord[] = [];
   let wordIndex = 0;
@@ -319,33 +456,37 @@ export const buildOnlinePageResult = (
     return hs[Math.floor(hs.length / 2)]!;
   };
 
-  for (let bi = 0; bi < blocks.length; bi++) {
-    const block = blocks[bi]!;
-    const parts = block.text.split(/\s+/).filter((w) => w.length > 0);
+  for (let ei = 0; ei < effBlocks.length; ei++) {
+    const eff = effBlocks[ei]!;
+    const parts = eff.text.split(/\s+/).filter((w) => w.length > 0);
     if (parts.length === 0) continue;
 
     const lineText = parts.join(' ');
     const { dir } = detectLineScriptDir(lineText, fallbackDir);
 
-    const pxBox = pxBoxByIndex.get(bi);
     let bbox: OCRBBox;
 
-    if (
-      pxBox &&
-      pxBox.x1 - pxBox.x0 > 1 &&
-      pxBox.y1 - pxBox.y0 > 1 &&
-      (pxBox.x1 - pxBox.x0) * (pxBox.y1 - pxBox.y0) <= width * height * 0.9
-    ) {
-      bbox = pxBox;
+    if (eff.pxBox) {
+      bbox = eff.pxBox;
     } else {
-      // Missing / degenerate / covers >90% of page — synthesize compact band.
-      const lineH = validLineBoxes.length ? medianHeightOf(validLineBoxes) : defaultLineH;
-      bbox = {
-        x0: Math.round(width * 0.08),
-        x1: Math.round(width * 0.92),
-        y0: cursorY,
-        y1: Math.min(cursorY + lineH, height),
-      };
+      const pxBox = pxBoxByIndex.get(eff.origIndex);
+      if (
+        pxBox &&
+        pxBox.x1 - pxBox.x0 > 1 &&
+        pxBox.y1 - pxBox.y0 > 1 &&
+        (pxBox.x1 - pxBox.x0) * (pxBox.y1 - pxBox.y0) <= width * height * 0.9
+      ) {
+        bbox = pxBox;
+      } else {
+        // Missing / degenerate / covers >90% of page — synthesize compact band.
+        const lineH = validLineBoxes.length ? medianHeightOf(validLineBoxes) : defaultLineH;
+        bbox = {
+          x0: Math.round(width * 0.08),
+          x1: Math.round(width * 0.92),
+          y0: cursorY,
+          y1: Math.min(cursorY + lineH, height),
+        };
+      }
     }
 
     validLineBoxes.push(bbox);

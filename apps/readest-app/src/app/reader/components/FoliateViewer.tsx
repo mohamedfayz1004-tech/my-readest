@@ -49,6 +49,7 @@ import { HybridOcrService } from '@/services/ocr/HybridOcrService';
 import { OCRCache, OCR_CACHE_SCHEMA_VERSION } from '@/services/ocr/indexedDBCache';
 import { OCRQueue } from '@/services/ocr/OCRQueue';
 import { collectTextItemsFromPage, injectOCRSpans, clearOCRSpans } from '@/services/ocr/textLayer';
+import { OCRPageOutcome } from '@/services/ocr/types';
 import {
   OcrEngineName,
   extractOcrEngine,
@@ -56,6 +57,7 @@ import {
   isOnlineOcrEngine,
 } from '@/services/ocr/ocrEngine';
 import { profileTextLayer } from '@/services/ocr/scannedPage';
+import type { ViewportLike } from '@/services/ocr/ocrGeometry';
 import { useEinkMode } from '@/hooks/useEinkMode';
 import { bookOrbitProgressProvider } from '../hooks/bookOrbitProgressProvider';
 import { grimmoryProgressProvider } from '../hooks/grimmoryProgressProvider';
@@ -254,6 +256,7 @@ const FoliateViewer: React.FC<{
   const isViewCreated = useRef(false);
   const doubleClickDisabled = useRef(!!viewSettings?.disableDoubleClick);
   const [toastMessage, setToastMessage] = useState('');
+  const [ocrDebugInfo, setOcrDebugInfo] = useState('');
   const [capsuleStatus, setCapsuleStatus] = useState<{
     text: string;
     error: boolean;
@@ -305,7 +308,14 @@ const FoliateViewer: React.FC<{
       if (saved) {
         const pos = JSON.parse(saved);
         if (pos && typeof pos.x === 'number' && typeof pos.y === 'number') {
-          setCapsulePos(pos);
+          // Migrate old positions that were saved over the header (y < 56)
+          const migrated = pos.y < 56 ? { x: pos.x, y: 72 } : pos;
+          if (migrated !== pos) {
+            try {
+              localStorage.setItem('winner-reader-ocr-capsule-pos', JSON.stringify(migrated));
+            } catch {}
+          }
+          setCapsulePos(migrated);
         }
       }
     } catch {}
@@ -438,12 +448,16 @@ const FoliateViewer: React.FC<{
     // Register on the foliate BookDoc (the same object as `view.book`), NOT the
     // Book metadata in the store: TTSController reads `this.view.book.ocrPage`.
     const book = bookData?.bookDoc as {
-      ocrPage?: (sectionIndex: number, doc: Document) => Promise<boolean>;
+      ocrPage?: (
+        sectionIndex: number,
+        doc: Document,
+        opts?: { force?: boolean },
+      ) => Promise<boolean>;
       ocrCancel?: () => void;
       ocrPause?: () => void;
       ocrResume?: () => void;
       ocrStartBook?: () => Promise<void>;
-      ocrAutoInject?: (doc: Document) => Promise<void>;
+      ocrAutoInject?: (doc: Document, displayViewport?: ViewportLike) => Promise<void>;
       ocrStats?: () => { pages: number; words: number };
       ocrCacheStats?: () => Promise<{ pages: number; bytes: number }>;
       ocrClearCache?: () => Promise<void>;
@@ -544,6 +558,79 @@ const FoliateViewer: React.FC<{
       }
     };
 
+    // True page identity — never trust doc.__ocrSectionIndex as the authority.
+    const sectionIndexOfDoc = (doc: Document): number | undefined => {
+      // 1. Fixed-layout iframe sets data-section-index on the frame element.
+      const frameEl = doc.defaultView?.frameElement as HTMLElement | null;
+      const raw = frameEl?.dataset?.['sectionIndex'];
+      if (raw !== undefined && raw !== '' && Number.isFinite(Number(raw))) {
+        return Number(raw);
+      }
+      // 2. Fallback: ask the foliate renderer for the content matching this doc.
+      try {
+        const contents = viewRef.current?.renderer?.getContents?.();
+        if (Array.isArray(contents)) {
+          const found = contents.find((c) => c.doc === doc);
+          if (found && Number.isFinite(found.index)) return found.index;
+        }
+      } catch {}
+      return undefined;
+    };
+
+    // Debug stamping — single-line summary for capsule popover.
+    const stampDebug = (doc: Document, sectionIndex: number, version?: string, note?: string) => {
+      const layer = doc.querySelector('.textLayer') as HTMLElement | null;
+      const layerRect = layer?.getBoundingClientRect();
+      const vp = (doc as { __ocrDisplayViewport?: ViewportLike }).__ocrDisplayViewport;
+      const paddleDebug = (provider as { getDebugInfo?: () => string } | null)?.getDebugInfo?.();
+      const debugLine = `page=${sectionIndex + 1} docIdx=${sectionIndexOfDoc(doc) ?? '?'} | words=${doc.querySelectorAll('.textLayer .ocr-word').length} | ver=${version || '—'} | vp=${vp ? `${Math.round(vp.width)}x${Math.round(vp.height)}` : '?'} | layer=${layerRect ? `${Math.round(layerRect.width)}x${Math.round(layerRect.height)}` : '?'} ${paddleDebug ? `| paddle=${paddleDebug}` : ''} ${note ? `| note=${note}` : ''}`;
+      setOcrDebugInfo(debugLine);
+    };
+
+    // Shared guarded injection: verifies page identity, injects, stamps diagnostics, wires rerender.
+    const injectForPage = async (
+      doc: Document,
+      sectionIndex: number,
+      outcome:
+        | { source: 'ocr'; profile: never; result: import('@/services/ocr/types').OCRPageResult }
+        | OCRPageOutcome,
+      pdfBoxes: import('@/services/ocr/types').OCRBBox[],
+      vp: ViewportLike,
+    ): Promise<boolean> => {
+      // Page identity guard.
+      if ((sectionIndexOfDoc(doc) ?? sectionIndex) !== sectionIndex) return false;
+      const opts = marginaliaOptionsFor(
+        (outcome as { result?: { ocrVersion?: string } }).result?.ocrVersion,
+      );
+      const ok = injectOCRSpans(doc, outcome as OCRPageOutcome, pdfBoxes, vp, opts);
+      if (ok) {
+        const layer = doc.querySelector('.textLayer') as HTMLElement | null;
+        layer?.setAttribute('data-ocr-section', String(sectionIndex));
+        const engine = resolveBookEngine((outcome as { result?: { ocrVersion?: string } }).result);
+        if (engine) lastEngine = engine;
+        (doc as { __ocrRerender?: (nextVp: ViewportLike) => void }).__ocrRerender = (
+          nextVp: ViewportLike,
+        ) => {
+          if ((sectionIndexOfDoc(doc) ?? sectionIndex) === sectionIndex) {
+            injectOCRSpans(doc, outcome as OCRPageOutcome, pdfBoxes, nextVp, opts);
+          }
+        };
+        stampDebug(
+          doc,
+          sectionIndex,
+          (outcome as { result?: { ocrVersion?: string } }).result?.ocrVersion,
+        );
+      } else {
+        stampDebug(
+          doc,
+          sectionIndex,
+          (outcome as { result?: { ocrVersion?: string } }).result?.ocrVersion,
+          'inject=false',
+        );
+      }
+      return ok;
+    };
+
     const render = async (sectionIndex: number, doc: Document, signal: AbortSignal) => {
       const page = (await book.getPDFPage!(sectionIndex)) as {
         getTextContent: () => Promise<{ items: Array<{ str: string; transform: number[] }> }>;
@@ -574,13 +661,20 @@ const FoliateViewer: React.FC<{
         signal,
         onProgress: (progress) => {
           if (signal.aborted) return;
-          const percent = Math.round(progress.progress * 100);
+          const raw = Number(progress.progress) || 0;
+          const percent = Math.max(0, Math.min(99, Math.round(raw <= 1 ? raw * 100 : raw)));
+          const progEngine =
+            extractOcrEngine(progress.id ?? undefined) ??
+            extractOcrEngine(provider.getLastEngine?.() ?? undefined) ??
+            lastEngine ??
+            undefined;
+          if (progEngine) lastEngine = progEngine;
           setCapsuleStatus({
             text: `Scanning page ${sectionIndex + 1} — ${percent}%`,
             error: false,
             progress: percent,
-            engine: extractOcrEngine(progress.id ?? undefined) ?? undefined,
-            fallbackReason: provider.getLastFallbackReason?.() ?? undefined,
+            engine: progEngine,
+            fallbackReason: provider.getLastFallbackReason?.() ?? progress.status ?? undefined,
           });
         },
       });
@@ -588,17 +682,8 @@ const FoliateViewer: React.FC<{
       const displayViewport =
         (doc as { __ocrDisplayViewport?: import('@/services/ocr/ocrGeometry').ViewportLike })
           .__ocrDisplayViewport ?? viewport;
-      const ok = injectOCRSpans(
-        doc,
-        outcome,
-        pdfBoxes,
-        displayViewport,
-        marginaliaOptionsFor(undefined),
-      );
-      if (ok) {
-        (doc as { __ocrRerender?: (vp: never) => void }).__ocrRerender = (vp) => {
-          injectOCRSpans(doc, outcome, pdfBoxes, vp, marginaliaOptionsFor(undefined));
-        };
+      const ok = await injectForPage(doc, sectionIndex, outcome, pdfBoxes, displayViewport);
+      if (ok && (outcome.result?.words.length ?? 0) > 0 && !signal.aborted) {
         await cache.set(bookKey, sectionIndex + 1, {
           result: outcome.result!,
           pdfBoxes,
@@ -608,17 +693,20 @@ const FoliateViewer: React.FC<{
         ocrWords += outcome.result?.words.length ?? 0;
       }
       const engine = resolveBookEngine(outcome.result);
+      if (engine) lastEngine = engine;
       const fallbackReason = provider.getLastFallbackReason?.() ?? undefined;
       return { outcome, pdfBoxes, ok, engine, fallbackReason };
     };
 
     const preload = (sectionIndex: number) => {
+      const signal = current.signal;
       for (let page = sectionIndex + 1; page <= sectionIndex + 3; page++) {
         if (usableNativePagesRef.current.has(page - 1)) continue;
         queue.add({
           id: `preload-${page}`,
           priority: 1,
           run: async () => {
+            if (!pdfDoc || signal.aborted) return;
             if (await cache.get(bookKey, page)) return;
             try {
               await recognizePDFPage({
@@ -627,7 +715,9 @@ const FoliateViewer: React.FC<{
                 textItems: [],
                 expectedScripts: scriptsFor(),
                 provider,
-                signal: new AbortController().signal,
+                signal,
+                cache,
+                bookHash: bookKey,
               });
             } catch {}
           },
@@ -642,6 +732,7 @@ const FoliateViewer: React.FC<{
     book.ocrStats = () => ({ pages: ocrPages, words: ocrWords });
     book.ocrSetLang = (lang) => {
       ocrLangOverride = lang === 'ar' ? 'arabic' : 'latin';
+      usableNativePagesRef.current.clear();
     };
     book.ocrCacheStats = () => cache.getBookCacheStats(bookKey);
     book.ocrClearCache = async () => {
@@ -673,26 +764,29 @@ const FoliateViewer: React.FC<{
     eventDispatcher.on('tts-sleep-timeout', onSleepTimeout);
     book.ocrPause = () => queue.pause();
     book.ocrResume = () => queue.resume();
-    book.ocrAutoInject = async (doc: Document) => {
-      const sectionIndex = (doc as { __ocrSectionIndex?: number }).__ocrSectionIndex;
+    book.ocrAutoInject = async (doc: Document, passedVp?: ViewportLike) => {
+      const sectionIndex = sectionIndexOfDoc(doc);
       if (sectionIndex === undefined) return;
+      if (usableNativePagesRef.current.has(sectionIndex)) return;
       const entry = await cache.get(bookKey, sectionIndex + 1);
-      if (!entry) return;
-      const page = (await book.getPDFPage!(sectionIndex)) as {
-        getViewport: (p: {
-          scale: number;
-          rotation: number;
-        }) => import('@/services/ocr/ocrGeometry').ViewportLike;
-      };
-      const vp =
-        (doc as { __ocrDisplayViewport?: import('@/services/ocr/ocrGeometry').ViewportLike })
-          .__ocrDisplayViewport ?? page.getViewport({ scale: 1, rotation: 0 });
-      injectOCRSpans(
+      if (!entry || sectionIndexOfDoc(doc) !== sectionIndex) return;
+      let vp = passedVp ?? (doc as { __ocrDisplayViewport?: ViewportLike }).__ocrDisplayViewport;
+      if (!vp) {
+        const page = (await book.getPDFPage!(sectionIndex)) as {
+          getViewport: (p: {
+            scale: number;
+            rotation: number;
+          }) => import('@/services/ocr/ocrGeometry').ViewportLike;
+        };
+        if (sectionIndexOfDoc(doc) !== sectionIndex) return;
+        vp = page.getViewport({ scale: 1, rotation: 0 });
+      }
+      await injectForPage(
         doc,
+        sectionIndex,
         { source: 'ocr', profile: { class: 'empty' } as never, result: entry.result },
         entry.pdfBoxes,
         vp,
-        marginaliaOptionsFor(entry.result?.ocrVersion),
       );
     };
     book.ocrPage = async (sectionIndex, doc, opts?: { force?: boolean }) => {
@@ -742,11 +836,13 @@ const FoliateViewer: React.FC<{
           }
         }
         if (entry) {
-          const layer = doc.querySelector('.textLayer');
+          const layer = doc.querySelector('.textLayer') as HTMLElement | null;
           const hasOCRWord =
             !!layer &&
             layer.getAttribute('data-ocr-layer') === 'true' &&
+            layer.getAttribute('data-ocr-section') === String(sectionIndex) &&
             layer.querySelector('.ocr-word') !== null;
+          let injected = false;
           if (!hasOCRWord) {
             const page = (await book.getPDFPage!(sectionIndex)) as {
               getViewport: (p: {
@@ -759,27 +855,38 @@ const FoliateViewer: React.FC<{
               (doc as { __ocrDisplayViewport?: import('@/services/ocr/ocrGeometry').ViewportLike })
                 .__ocrDisplayViewport ?? page.getViewport({ scale: 1, rotation: 0 });
             if (signal.aborted) return false;
-            injectOCRSpans(
+            injected = await injectForPage(
               doc,
+              sectionIndex,
               { source: 'ocr', profile: { class: 'empty' } as never, result: entry.result },
               entry.pdfBoxes,
               vp,
-              marginaliaOptionsFor(entry.result?.ocrVersion),
             );
           }
+          if (hasOCRWord || injected) {
+            setCapsuleStatus({
+              text: 'Ready',
+              error: false,
+              progress: 100,
+              engine: resolveBookEngine(entry.result) ?? lastEngine ?? undefined,
+              fallbackReason: undefined,
+            });
+            setCapsuleOpen(false);
+            return (
+              !!layer &&
+              layer.getAttribute('data-ocr-layer') === 'true' &&
+              layer.getAttribute('data-ocr-section') === String(sectionIndex) &&
+              layer.querySelector('.ocr-word') !== null
+            );
+          }
+          // Injection failed — no words injected.
           setCapsuleStatus({
-            text: 'Ready',
-            error: false,
-            progress: 100,
+            text: 'OCR produced no injectable words on this page',
+            error: true,
+            progress: 0,
             engine: resolveBookEngine(entry.result) ?? undefined,
-            fallbackReason: undefined,
           });
-          setCapsuleOpen(false);
-          return (
-            !!layer &&
-            layer.getAttribute('data-ocr-layer') === 'true' &&
-            layer.querySelector('.ocr-word') !== null
-          );
+          return false;
         }
         // OCR failed / empty: keep error status, return false so TTS falls back.
         return false;
@@ -791,14 +898,7 @@ const FoliateViewer: React.FC<{
         const cached = await cache.get(bookKey, pageNumber);
         if (signal.aborted) return false;
         if (cached) {
-          setCapsuleStatus({
-            text: 'Ready',
-            error: false,
-            progress: 100,
-            engine: resolveBookEngine(cached.result) ?? undefined,
-            fallbackReason: undefined,
-          });
-          setCapsuleOpen(false);
+          // Do NOT set 'Ready' before injection — only set after confirmed inject.
           const page = (await book.getPDFPage!(sectionIndex)) as {
             getViewport: (p: {
               scale: number;
@@ -810,13 +910,26 @@ const FoliateViewer: React.FC<{
             (doc as { __ocrDisplayViewport?: import('@/services/ocr/ocrGeometry').ViewportLike })
               .__ocrDisplayViewport ?? page.getViewport({ scale: 1, rotation: 0 });
           if (signal.aborted) return false;
-          return injectOCRSpans(
+          const injected = await injectForPage(
             doc,
+            sectionIndex,
             { source: 'ocr', profile: { class: 'empty' } as never, result: cached.result },
             cached.pdfBoxes,
             vp,
-            marginaliaOptionsFor(cached.result?.ocrVersion),
           );
+          if (injected) {
+            setCapsuleStatus({
+              text: 'Ready',
+              error: false,
+              progress: 100,
+              engine: resolveBookEngine(cached.result) ?? lastEngine ?? undefined,
+              fallbackReason: undefined,
+            });
+            setCapsuleOpen(false);
+            return true;
+          }
+          // Injection failed — delete stale cache and fall through to re-scan fresh.
+          await cache.delete(bookKey, pageNumber);
         }
 
         // Fast path: clean native text layer → no OCR, no overlay, no canvas.
@@ -910,16 +1023,15 @@ const FoliateViewer: React.FC<{
                   } else if (!signal.aborted) {
                     pagePFailed = true;
                     setCapsuleStatus({
-                      text:
-                        result?.outcome?.error ?? 'OCR failed: no text recognized',
+                      text: result?.outcome?.error ?? 'OCR failed: no text recognized',
                       error: true,
                       progress: 0,
                       engine:
                         result?.engine ??
-                        (extractOcrEngine(provider.getLastEngine?.() ?? undefined) ?? undefined),
+                        extractOcrEngine(provider.getLastEngine?.() ?? undefined) ??
+                        undefined,
                       fallbackReason:
-                        result?.fallbackReason ??
-                        (provider.getLastFallbackReason?.() ?? undefined),
+                        result?.fallbackReason ?? provider.getLastFallbackReason?.() ?? undefined,
                     });
                     setPreparingWindow(null);
                   }
@@ -931,7 +1043,7 @@ const FoliateViewer: React.FC<{
                     textItems: [],
                     expectedScripts: scriptsFor(),
                     provider,
-                    signal: new AbortController().signal,
+                    signal,
                     cache,
                     bookHash: bookKey,
                   });
@@ -948,12 +1060,10 @@ const FoliateViewer: React.FC<{
                 if (isPageP) {
                   pagePFailed = true;
                   setCapsuleStatus({
-                    text:
-                      err instanceof Error ? err.message : String(err),
+                    text: err instanceof Error ? err.message : String(err),
                     error: true,
                     progress: 0,
-                    engine:
-                      extractOcrEngine(provider.getLastEngine?.() ?? undefined) ?? undefined,
+                    engine: extractOcrEngine(provider.getLastEngine?.() ?? undefined) ?? undefined,
                     fallbackReason: provider.getLastFallbackReason?.() ?? undefined,
                   });
                 } else {
@@ -1012,7 +1122,7 @@ const FoliateViewer: React.FC<{
             setCapsuleStatus({
               text: `Book OCR: ${page}/${total}`,
               error: false,
-              progress: Math.round((page / Math.max(total, 1)) * 100),
+              progress: Math.min(99, Math.round((page / Math.max(total, 1)) * 100)),
               engine: extractOcrEngine(provider.getLastEngine?.() ?? undefined) ?? undefined,
             });
             await new Promise((r) => setTimeout(r, 200));
@@ -1024,7 +1134,7 @@ const FoliateViewer: React.FC<{
                 textItems: [],
                 expectedScripts: scriptsFor(),
                 provider,
-                signal: new AbortController().signal,
+                signal: current.signal,
                 cache,
                 bookHash: bookKey,
               });
@@ -2644,6 +2754,13 @@ const FoliateViewer: React.FC<{
         </div>
       )}
       <PositionFollowers bookKey={bookKey} viewRef={viewRef} />
+      {toastMessage && (
+        <div className='fixed bottom-4 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-up-2'>
+          <div className='rounded-lg bg-base-100/95 px-4 py-2 text-sm text-base-content shadow-lg backdrop-blur-md eink:border'>
+            {toastMessage}
+          </div>
+        </div>
+      )}
       {(capsuleStatus || preparingWindow) && (
         <div
           onPointerDown={handleCapsulePointerDown}
@@ -2653,7 +2770,7 @@ const FoliateViewer: React.FC<{
           )}
           style={{
             left: capsulePos?.x ?? 16,
-            top: capsulePos?.y ?? 16,
+            top: capsulePos?.y ?? 72,
           }}
         >
           {/* Collapsed capsule — always visible on scanned books */}
@@ -2679,7 +2796,15 @@ const FoliateViewer: React.FC<{
                   </span>
                 )}
               </>
-            ) : capsuleStatus && capsuleStatus.progress >= 100 ? (
+            ) : capsuleStatus?.error ? (
+              <>
+                <span className='text-error'>!</span>
+                <span className='font-medium text-base-content'>OCR</span>
+                <span className='text-base-content/60 text-sm tabular-nums shrink-0 whitespace-nowrap'>
+                  {capsuleStatus.engine ?? 'Waiting…'}
+                </span>
+              </>
+            ) : capsuleStatus && capsuleStatus.progress >= 100 && capsuleStatus.text === 'Ready' ? (
               <>
                 <span className='text-success'>✓</span>
                 <span className='font-medium text-base-content'>OCR</span>
@@ -2689,11 +2814,21 @@ const FoliateViewer: React.FC<{
               </>
             ) : (
               <>
-                <span className='text-error'>!</span>
+                <span
+                  className={clsx(
+                    capsuleStatus?.text?.startsWith('Scanning') ? 'animate-spin' : '',
+                    'inline-block h-3 w-3 shrink-0 rounded-full border-2 border-base-content/30 border-t-base-content',
+                  )}
+                />
                 <span className='font-medium text-base-content'>OCR</span>
                 <span className='text-base-content/60 text-sm tabular-nums shrink-0 whitespace-nowrap'>
-                  {capsuleStatus?.engine ?? 'Waiting…'}
+                  {Math.min(99, capsuleStatus?.progress ?? 0)}%
                 </span>
+                {capsuleStatus?.engine && (
+                  <span className='text-base-content/60 text-sm tabular-nums shrink-0 whitespace-nowrap'>
+                    {capsuleStatus.engine}
+                  </span>
+                )}
               </>
             )}
           </div>
@@ -2702,7 +2837,12 @@ const FoliateViewer: React.FC<{
           {capsuleOpen && (
             <div
               className='mt-2 rounded-lg border bg-base-100/95 p-3 text-sm text-base-content shadow-lg backdrop-blur-md eink:border'
-              style={{ minWidth: '240px', maxWidth: '320px' }}
+              style={{
+                minWidth: 'min(240px, calc(100vw - 24px))',
+                maxWidth: 'min(320px, calc(100vw - 24px))',
+                maxHeight: '65vh',
+                overflowY: 'auto',
+              }}
             >
               {/* 10-page sliding-window progress */}
               {preparingWindow && (
@@ -2762,7 +2902,11 @@ const FoliateViewer: React.FC<{
                     <span
                       className={clsx(
                         'text-base-content/60 text-sm tabular-nums shrink-0 whitespace-nowrap',
-                        capsuleStatus.progress >= 100 ? 'text-success' : 'text-warning',
+                        capsuleStatus.error
+                          ? 'text-error'
+                          : capsuleStatus.progress >= 100 && capsuleStatus.text === 'Ready'
+                            ? 'text-success'
+                            : 'text-warning',
                       )}
                     >
                       {capsuleStatus.engine ?? 'Waiting…'}
@@ -2771,6 +2915,9 @@ const FoliateViewer: React.FC<{
                   <span className='text-sm text-base-content/50 whitespace-normal break-words leading-none'>
                     {capsuleStatus.fallbackReason ?? capsuleStatus.text ?? '—'}
                   </span>
+                  <div className='mt-1.5 select-text break-all rounded bg-base-200/70 p-1.5 font-mono text-[11px] leading-snug text-base-content/70'>
+                    {ocrDebugInfo || 'No OCR diagnostics yet'}
+                  </div>
                 </div>
               )}
 
@@ -2870,6 +3017,27 @@ const FoliateViewer: React.FC<{
                   }}
                 >
                   {_('Retry')}
+                </button>
+                <button
+                  type='button'
+                  className='btn btn-xs btn-ghost'
+                  onClick={() => {
+                    if (navigator.clipboard?.writeText) {
+                      navigator.clipboard.writeText(ocrDebugInfo);
+                    } else {
+                      const ta = document.createElement('textarea');
+                      ta.value = ocrDebugInfo;
+                      document.body.appendChild(ta);
+                      ta.select();
+                      try {
+                        document.execCommand('copy');
+                      } catch {}
+                      document.body.removeChild(ta);
+                    }
+                    setToastMessage('Debug copied');
+                  }}
+                >
+                  {_('Copy debug')}
                 </button>
                 <button
                   type='button'

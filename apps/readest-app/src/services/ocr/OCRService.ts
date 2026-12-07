@@ -4,7 +4,6 @@
 // empty/corrupted/sparse/misordered. The source PDF is only read, never
 // modified, and results live in the separate removable cache.
 
-import { OCR_ASSETS } from './ocrAssets';
 import { OCR_CACHE_SCHEMA_VERSION, type OCRCacheEntry } from './indexedDBCache';
 import { collectTextItemsFromPage } from './textLayer';
 import { canvasBoxToPdf, canvasBoxToDisplay, type ViewportLike } from './ocrGeometry';
@@ -161,7 +160,10 @@ export const recognizePage = async (params: RecognizePageParams): Promise<OCRPag
       };
     }
     const mapped = mapResult(
-      { ...result, ocrVersion: result.ocrVersion || OCR_ASSETS.version },
+      {
+        ...result,
+        ocrVersion: result.ocrVersion || params.provider.getLastEngine?.() || 'unknown',
+      },
       viewport,
       params.displayViewport,
     );
@@ -304,7 +306,10 @@ export const recognizePDFPage = async (
       }
       if (params.signal?.aborted) throw new DOMException('OCR cancelled', 'AbortError');
       const mapped = mapResult(
-        { ...result, ocrVersion: result.ocrVersion || OCR_ASSETS.version },
+        {
+          ...result,
+          ocrVersion: result.ocrVersion || params.provider.getLastEngine?.() || 'unknown',
+        },
         viewport,
         params.displayViewport,
       );
@@ -317,7 +322,10 @@ export const recognizePDFPage = async (
       }
       return { outcome: { source: 'ocr', profile, result: mapped }, pdfBoxes, scale };
     } catch (error) {
-      if (params.signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+      if (
+        params.signal?.aborted ||
+        (error instanceof DOMException && error.name === 'AbortError')
+      ) {
         throw error;
       }
       return {

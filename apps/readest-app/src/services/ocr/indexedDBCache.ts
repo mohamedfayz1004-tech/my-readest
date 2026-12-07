@@ -9,7 +9,7 @@ export interface OCRCacheEntry {
   schemaVersion: number;
 }
 
-export const OCR_CACHE_SCHEMA_VERSION = 2;
+export const OCR_CACHE_SCHEMA_VERSION = 3;
 
 const DB_NAME = 'readest-ocr-cache';
 const STORE = 'pages';
@@ -34,7 +34,7 @@ export class OCRCache {
     if (this.#db) return this.#db;
     this.#db = new Promise((resolve) => {
       if (typeof indexedDB === 'undefined') return resolve(null);
-      const request = indexedDB.open(DB_NAME, 2);
+      const request = indexedDB.open(DB_NAME, 3);
       request.onupgradeneeded = () => {
         if (!request.result.objectStoreNames.contains(STORE))
           request.result.createObjectStore(STORE);

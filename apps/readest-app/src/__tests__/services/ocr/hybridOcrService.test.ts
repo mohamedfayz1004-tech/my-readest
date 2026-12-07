@@ -338,6 +338,78 @@ describe('HybridOcrService multi-provider failover', () => {
   });
 });
 
+describe('HybridOcrService progress normalization', () => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', { onLine: true } as Navigator);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('provider emitting 50 then 100 surfaces 0.5 then 1 to Hybrid onProgress', async () => {
+    const cache = makeCache();
+    const progressCalls: number[] = [];
+    const gemini = new MockProvider('Gemini', false);
+    gemini.recognizePage = vi.fn(
+      async (_input: OCRPageInput, onProgress?: (p: OCRProgress) => void) => {
+        onProgress?.({ id: 'Gemini', status: 'recognizing text', progress: 50 });
+        onProgress?.({ id: 'Gemini', status: 'recognizing text', progress: 100 });
+        return mockResult('Gemini', 'text from Gemini');
+      },
+    );
+    const svc = new HybridOcrService({
+      mode: 'auto' as OcrMode,
+      cache,
+      geminiApiKey: 'key',
+      openRouterApiKey: 'key',
+    });
+    (svc as any).providers[0].provider = gemini;
+
+    const input: OCRPageInput = {
+      image: {} as unknown as CanvasImageSource,
+      width: 100,
+      height: 100,
+      languages: ['eng'],
+    };
+    await svc.recognizePage(input, (p) => {
+      progressCalls.push(p.progress);
+    });
+    expect(progressCalls).toContain(0.5);
+    expect(progressCalls).toContain(1);
+  });
+
+  it('provider emitting 0.25 surfaces 0.25 to Hybrid onProgress', async () => {
+    const cache = makeCache();
+    const progressCalls: number[] = [];
+    const gemini = new MockProvider('Gemini', false);
+    gemini.recognizePage = vi.fn(
+      async (_input: OCRPageInput, onProgress?: (p: OCRProgress) => void) => {
+        onProgress?.({ id: 'Gemini', status: 'recognizing text', progress: 0.25 });
+        return mockResult('Gemini', 'text from Gemini');
+      },
+    );
+    const svc = new HybridOcrService({
+      mode: 'auto' as OcrMode,
+      cache,
+      geminiApiKey: 'key',
+      openRouterApiKey: 'key',
+    });
+    (svc as any).providers[0].provider = gemini;
+
+    const input: OCRPageInput = {
+      image: {} as unknown as CanvasImageSource,
+      width: 100,
+      height: 100,
+      languages: ['eng'],
+    };
+    await svc.recognizePage(input, (p) => {
+      progressCalls.push(p.progress);
+    });
+    expect(progressCalls).toContain(0.25);
+  });
+});
+
 describe('HybridOcrService ocrVersion prefix dedup', () => {
   beforeEach(() => {
     vi.stubGlobal('navigator', { onLine: true } as Navigator);
@@ -351,7 +423,9 @@ describe('HybridOcrService ocrVersion prefix dedup', () => {
     const cache = makeCache();
     const gemini = new MockProvider('Gemini', false);
     // Override mockResult to return already-prefixed ocrVersion
-    gemini.recognizePage = vi.fn(async () => mockResult('Gemini:gemini-3.5-flash-lite', 'text from Gemini'));
+    gemini.recognizePage = vi.fn(async () =>
+      mockResult('Gemini:gemini-3.5-flash-lite', 'text from Gemini'),
+    );
     const svc = new HybridOcrService({
       mode: 'auto' as OcrMode,
       cache,
@@ -374,7 +448,9 @@ describe('HybridOcrService ocrVersion prefix dedup', () => {
   it('does not double-prefix PaddleOCR ocrVersion', async () => {
     const cache = makeCache();
     const paddle = new MockProvider('PaddleOCR', false);
-    paddle.recognizePage = vi.fn(async () => mockResult('PaddleOCR:paddleocr-onnx-v5-rtl2', 'text from PaddleOCR'));
+    paddle.recognizePage = vi.fn(async () =>
+      mockResult('PaddleOCR:paddleocr-onnx-v5-rtl2', 'text from PaddleOCR'),
+    );
     const svc = new HybridOcrService({ mode: 'auto' as OcrMode, cache });
     const paddleIdx = (svc as any).providers.findIndex((p: any) => p.name === 'PaddleOCR');
     (svc as any).providers[paddleIdx].provider = paddle;
